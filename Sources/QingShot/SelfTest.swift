@@ -181,6 +181,80 @@ enum SelfTest {
         let dellWindowPoint = WindowDetection.overlayViewPointToCG(NSPoint(x:1025,y:525),screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
         let hitDellWindow = WindowDetection.hitTest(cgPoint:dellWindowPoint,candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:dellScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:dellImageSize)
         check(hitDellWindow.window?.id == 104 && hitDellWindow.pixelRect == CGRect(x:2000,y:1000,width:100,height:100),"Hit test matches window on negative-coordinate external display")
+        // Independent single-window capture resolution & fallback tests (stubbed, no ScreenCaptureKit calls)
+        final class StubWindowCapturer: WindowImageCapturing, @unchecked Sendable {
+            enum Mode { case image(NSImage), missing, empty, fail }
+            let mode:Mode
+            private let lock = NSLock()
+            private var ids:[CGWindowID] = []
+            var calledIDs:[CGWindowID] { lock.withLock { ids } }
+            init(_ mode:Mode) { self.mode = mode }
+            func captureWindow(id:CGWindowID) async throws -> NSImage? {
+                lock.withLock { ids.append(id) }
+                switch mode {
+                case .image(let img): return img
+                case .missing: return nil
+                case .empty: return NSImage(size:.zero)
+                case .fail: throw CocoaError(.fileReadUnknown)
+                }
+            }
+        }
+        func resolveSync(_ selection:CaptureSelection,_ frames:[FrozenFrame],_ capturer:StubWindowCapturer) -> ResolvedCapture? {
+            let sem = DispatchSemaphore(value:0)
+            var output:ResolvedCapture?
+            Task.detached {
+                output = await CaptureImageResolver.resolve(selection:selection,frames:frames,windowCapturer:capturer)
+                sem.signal()
+            }
+            sem.wait()
+            return output
+        }
+        func isGreen(_ image:NSImage?,_ x:Int,_ y:Int) -> Bool {
+            guard let image,let rep = NSBitmapImageRep(data:image.png!),let c = rep.colorAt(x:x,y:y)?.usingColorSpace(.deviceRGB) else {return false}
+            return c.greenComponent > 0.6 && c.redComponent < 0.3 && c.blueComponent < 0.3 && c.alphaComponent > 0.9
+        }
+        func isTransparent(_ image:NSImage?,_ x:Int,_ y:Int) -> Bool {
+            guard let image,let rep = NSBitmapImageRep(data:image.png!),let c = rep.colorAt(x:x,y:y)?.usingColorSpace(.deviceRGB) else {return false}
+            return c.alphaComponent < 0.05
+        }
+        // Frozen main display has a red overlapping panel covering (750,432,100,100) (pixels 1500,1000,100,100)
+        // Independent window capture returns a clean green window with transparent rounded corners
+        let cleanWindowImage = Renderer.bitmap(size:CGSize(width:200,height:200)) {
+            NSColor.green.setFill()
+            NSBezierPath(roundedRect:CGRect(x:0,y:0,width:200,height:200),xRadius:24,yRadius:24).fill()
+        }
+        let clickedWindowSelection = CaptureSelection(rect:NSRect(x:750,y:432,width:100,height:100),windowID:101,unclippedWindowRect:NSRect(x:750,y:432,width:100,height:100))
+        let successStub = StubWindowCapturer(.image(cleanWindowImage))
+        let resolvedSuccess = resolveSync(clickedWindowSelection,[mainFrame],successStub)
+        check(resolvedSuccess?.usedIndependentWindow == true && successStub.calledIDs == [101],"Clicked detected window uses independent window capturer")
+        check(isGreen(resolvedSuccess?.image,50,150),"Independent window image excludes overlapping panel from frozen frame")
+        check(isTransparent(resolvedSuccess?.image,1,1),"Independent window image preserves transparent rounded corner alpha")
+        let missingStub = StubWindowCapturer(.missing)
+        let resolvedMissing = resolveSync(clickedWindowSelection,[mainFrame],missingStub)
+        check(resolvedMissing?.usedIndependentWindow == false && isRed(resolvedMissing?.image,50,150),"Missing SCWindow falls back to frozen frame crop")
+        let errorStub = StubWindowCapturer(.fail)
+        let resolvedError = resolveSync(clickedWindowSelection,[mainFrame],errorStub)
+        check(resolvedError?.usedIndependentWindow == false && isRed(resolvedError?.image,50,150),"Independent capture error falls back to frozen frame crop")
+        let emptyStub = StubWindowCapturer(.empty)
+        let resolvedEmpty = resolveSync(clickedWindowSelection,[mainFrame],emptyStub)
+        check(resolvedEmpty?.usedIndependentWindow == false && isRed(resolvedEmpty?.image,50,150),"Empty independent window image falls back to frozen frame crop")
+        let dragStub = StubWindowCapturer(.image(cleanWindowImage))
+        let dragSelection = CaptureSelection(rect:NSRect(x:750,y:432,width:100,height:100))
+        let resolvedDrag = resolveSync(dragSelection,[mainFrame],dragStub)
+        check(resolvedDrag?.usedIndependentWindow == false && dragStub.calledIDs.isEmpty && isRed(resolvedDrag?.image,50,150),"Manual drag uses frozen frame crop without calling window capturer")
+        let displayFallbackStub = StubWindowCapturer(.image(cleanWindowImage))
+        let displaySelection = CaptureSelection(rect:mainScreenRect)
+        let resolvedDisplay = resolveSync(displaySelection,[mainFrame],displayFallbackStub)
+        check(resolvedDisplay?.usedIndependentWindow == false && displayFallbackStub.calledIDs.isEmpty && resolvedDisplay?.image.pixelSize == mainImageSize,"Display fallback uses full frozen display without calling window capturer")
+        // Spanning window independent image clips cleanly to the active display's selection rect
+        let spanningIndependent = Renderer.bitmap(size:CGSize(width:1600,height:1200)) {
+            NSColor.blue.setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:800,height:1200)).fill()
+            NSColor.green.setFill(); NSBezierPath(rect:CGRect(x:800,y:0,width:800,height:1200)).fill()
+        }
+        let spanningStub = StubWindowCapturer(.image(spanningIndependent))
+        let spanningSelection = CaptureSelection(rect:NSRect(x:0,y:282,width:400,height:600),windowID:103,unclippedWindowRect:NSRect(x:-400,y:282,width:800,height:600))
+        let resolvedSpan = resolveSync(spanningSelection,[mainFrame],spanningStub)
+        check(resolvedSpan?.usedIndependentWindow == true && resolvedSpan?.image.pixelSize == CGSize(width:800,height:1200) && isGreen(resolvedSpan?.image,400,600),"Spanning independent window clips cleanly to active display portion")
         let joined = Renderer.stitch([demo,demo],overlap:60)!
         check(joined.pixelSize == CGSize(width:1200,height:1460),"Vertical stitch and overlap")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]

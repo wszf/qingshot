@@ -45,6 +45,86 @@ struct WindowHitResult: Equatable {
     let pixelRect: CGRect
 }
 
+struct CaptureSelection: Equatable {
+    // Selection rectangle in AppKit global coordinates (clipped to the current display).
+    let rect: NSRect
+    // Set only when the user clicked a detected window (nil for manual drag or display fallback).
+    let windowID: CGWindowID?
+    // Original unclipped window bounds in AppKit global coordinates when windowID is set.
+    let unclippedWindowRect: NSRect?
+
+    init(rect: NSRect, windowID: CGWindowID? = nil, unclippedWindowRect: NSRect? = nil) {
+        self.rect = rect
+        self.windowID = windowID
+        self.unclippedWindowRect = unclippedWindowRect
+    }
+}
+
+struct ResolvedCapture {
+    let image: NSImage
+    let usedIndependentWindow: Bool
+}
+
+protocol WindowImageCapturing {
+    func captureWindow(id: CGWindowID) async throws -> NSImage?
+}
+
+enum CaptureImageResolver {
+    static func resolve(
+        selection: CaptureSelection,
+        frames: [FrozenFrame],
+        windowCapturer: (any WindowImageCapturing)?,
+        cropFallback: ([FrozenFrame], NSRect) -> NSImage? = FrozenCapture.crop
+    ) async -> ResolvedCapture? {
+        if let windowID = selection.windowID, let windowCapturer {
+            if let captured = try? await windowCapturer.captureWindow(id: windowID),
+               captured.pixelSize.width >= 1,
+               captured.pixelSize.height >= 1 {
+                let finalImage = clipIndependentWindowImage(
+                    captured,
+                    selectionRect: selection.rect,
+                    unclippedWindowRect: selection.unclippedWindowRect
+                ) ?? captured
+                return ResolvedCapture(image: finalImage, usedIndependentWindow: true)
+            }
+        }
+        guard let cropped = cropFallback(frames, selection.rect) else { return nil }
+        return ResolvedCapture(image: cropped, usedIndependentWindow: false)
+    }
+
+    // When a clicked window spans outside the active display, crop the independent window
+    // image to match the on-screen portion highlighted by the overlay. Returns nil if no
+    // clipping is needed so the original CGImage (with native rounded-corner alpha) stays intact.
+    static func clipIndependentWindowImage(
+        _ image: NSImage,
+        selectionRect: NSRect,
+        unclippedWindowRect: NSRect?
+    ) -> NSImage? {
+        guard let full = unclippedWindowRect, full.width >= 1, full.height >= 1 else { return nil }
+        let tolerance: CGFloat = 1
+        let needsClip = abs(selectionRect.minX - full.minX) > tolerance
+            || abs(selectionRect.maxX - full.maxX) > tolerance
+            || abs(selectionRect.minY - full.minY) > tolerance
+            || abs(selectionRect.maxY - full.maxY) > tolerance
+        guard needsClip else { return nil }
+        let pixelSize = image.pixelSize
+        guard pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
+        let x = ((selectionRect.minX - full.minX) / full.width) * pixelSize.width
+        let y = ((full.maxY - selectionRect.maxY) / full.height) * pixelSize.height
+        let width = (selectionRect.width / full.width) * pixelSize.width
+        let height = (selectionRect.height / full.height) * pixelSize.height
+        let cropRect = CGRect(x: x, y: y, width: width, height: height)
+            .integral
+            .intersection(CGRect(origin: .zero, size: pixelSize))
+        guard cropRect.width >= 1, cropRect.height >= 1 else { return nil }
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let piece = cg.cropping(to: cropRect) {
+            return NSImage(pixelImage: piece)
+        }
+        return Renderer.crop(image, rect: cropRect)
+    }
+}
+
 enum WindowDetection {
     static let defaultsKey = "autoDetectWindows.v1"
     static let minWindowSize: CGFloat = 20
