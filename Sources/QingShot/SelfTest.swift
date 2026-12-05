@@ -286,6 +286,25 @@ import Vision
         check(reloadedRecent.items.count == 2 && reloadedRecent.items.first?.name == "three","RecentCaptureStore reloads index from disk")
         reloadedRecent.clearAll()
         check(reloadedRecent.items.isEmpty && !FileManager.default.fileExists(atPath:r3!.imageURL.path),"RecentCaptureStore clearAll removes all items and files")
+        // Non-destructive legacy History/ migration test
+        let legacyDir = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-legacy-history-\(UUID().uuidString)",isDirectory:true)
+        let migratedDir = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-migrated-recent-\(UUID().uuidString)",isDirectory:true)
+        let migSuite = "qingshot.migration.self-test"
+        let migDefaults = UserDefaults(suiteName:migSuite)!
+        migDefaults.removePersistentDomain(forName:migSuite)
+        defer {
+            try? FileManager.default.removeItem(at:legacyDir)
+            try? FileManager.default.removeItem(at:migratedDir)
+            migDefaults.removePersistentDomain(forName:migSuite)
+        }
+        try? FileManager.default.createDirectory(at:legacyDir,withIntermediateDirectories:true)
+        let legacyFile = legacyDir.appendingPathComponent("2026-01-01T10-00-00Z-abc123.png")
+        try? tiny1.png?.write(to:legacyFile,options:.atomic)
+        let migStore = RecentCaptureStore(baseURL:migratedDir,maxCount:30,maxTotalBytes:10_000_000,legacyHistoryURL:legacyDir,migrationDefaults:migDefaults)
+        check(migStore.items.count == 1 && migStore.items.first?.pixelWidth == 80 && FileManager.default.fileExists(atPath:legacyFile.path),"Legacy History migrates into Recent without deleting original files")
+        migStore.migrateLegacyHistoryIfNeeded(from:legacyDir,defaults:migDefaults)
+        check(migStore.items.count == 1,"Legacy History migration is idempotent")
+        check(MarkTool.pen.icon == "scribble.variable","Pen tool uses clear scribble icon")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

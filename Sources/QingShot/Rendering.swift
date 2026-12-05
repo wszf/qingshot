@@ -4,7 +4,7 @@ enum MarkTool: String, CaseIterable, Identifiable {
     case arrow, rectangle, ellipse, pen, text, number, highlight, redact, crop
     var id: String { rawValue }
     var label: String { switch self { case .arrow: return L("箭头"); case .rectangle: return L("矩形"); case .ellipse: return L("圆形"); case .pen: return L("画笔"); case .text: return L("文字"); case .number: return L("序号"); case .highlight: return L("高亮"); case .redact: return L("遮盖"); case .crop: return L("裁剪") } }
-    var icon: String { switch self { case .arrow: return "arrow.up.right"; case .rectangle: return "rectangle"; case .ellipse: return "circle"; case .pen: return "pencil.tip"; case .text: return "character"; case .number: return "1.circle"; case .highlight: return "highlighter"; case .redact: return "checkerboard.rectangle"; case .crop: return "crop" } }
+    var icon: String { switch self { case .arrow: return "arrow.up.right"; case .rectangle: return "rectangle"; case .ellipse: return "circle"; case .pen: return "scribble.variable"; case .text: return "character"; case .number: return "1.circle"; case .highlight: return "highlighter"; case .redact: return "checkerboard.rectangle"; case .crop: return "crop" } }
 }
 struct Mark {
     var tool: MarkTool

@@ -50,10 +50,19 @@ struct RecentItem: Identifiable, Equatable {
             .appendingPathComponent("QingShot/Recent", isDirectory: true)
     }
 
+    nonisolated static var legacyHistoryDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QingShot/History", isDirectory: true)
+    }
+
+    nonisolated static let legacyMigrationKey = "recentMigratedFromHistory.v1"
+
     init(
         baseURL: URL = RecentCaptureStore.defaultDirectory,
         maxCount: Int = RecentCaptureStore.defaultMaxCount,
-        maxTotalBytes: Int = RecentCaptureStore.defaultMaxTotalBytes
+        maxTotalBytes: Int = RecentCaptureStore.defaultMaxTotalBytes,
+        legacyHistoryURL: URL? = nil,
+        migrationDefaults: UserDefaults? = nil
     ) {
         self.baseURL = baseURL
         self.thumbsURL = baseURL.appendingPathComponent("thumbs", isDirectory: true)
@@ -61,6 +70,95 @@ struct RecentItem: Identifiable, Equatable {
         self.maxCount = max(1, maxCount)
         self.maxTotalBytes = max(1024, maxTotalBytes)
         load()
+        if let legacyHistoryURL {
+            migrateLegacyHistoryIfNeeded(from: legacyHistoryURL, defaults: migrationDefaults)
+        } else if baseURL == Self.defaultDirectory {
+            migrateLegacyHistoryIfNeeded(from: Self.legacyHistoryDirectory, defaults: migrationDefaults ?? .standard)
+        }
+    }
+
+    // Non-destructively copies existing PNGs from legacy History/ into Recent/ on first launch.
+    // Never deletes or modifies files in legacyURL; if any copy fails, leaves migration unmarked.
+    @discardableResult
+    func migrateLegacyHistoryIfNeeded(from legacyURL: URL, defaults: UserDefaults? = .standard) -> Bool {
+        if let defaults, defaults.bool(forKey: Self.legacyMigrationKey) {
+            return true
+        }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: legacyURL.path, isDirectory: &isDir), isDir.boolValue else {
+            defaults?.set(true, forKey: Self.legacyMigrationKey)
+            return true
+        }
+        guard let entries = try? fm.contentsOfDirectory(
+            at: legacyURL,
+            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey]
+        ) else {
+            // Leave unmarked and keep legacy directory intact on read error.
+            return false
+        }
+        let pngURLs = entries
+            .filter { $0.pathExtension.lowercased() == "png" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        guard !pngURLs.isEmpty else {
+            defaults?.set(true, forKey: Self.legacyMigrationKey)
+            return true
+        }
+
+        do {
+            try fm.createDirectory(at: baseURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: thumbsURL, withIntermediateDirectories: true)
+        } catch {
+            return false
+        }
+
+        var existingRecords = currentRecords()
+        var existingIDs = Set(existingRecords.map(\.id))
+        var allSucceeded = true
+        var addedAny = false
+
+        for srcURL in pngURLs.prefix(maxCount) {
+            let legacyID = "legacy-" + srcURL.deletingPathExtension().lastPathComponent
+            if existingIDs.contains(legacyID) { continue }
+            let dstURL = imageURL(for: legacyID)
+            do {
+                if !fm.fileExists(atPath: dstURL.path) {
+                    try fm.copyItem(at: srcURL, to: dstURL)
+                }
+                guard let img = NSImage(contentsOf: dstURL) else {
+                    try? fm.removeItem(at: dstURL)
+                    allSucceeded = false
+                    continue
+                }
+                writeThumbnail(for: img, id: legacyID)
+                let vals = try? srcURL.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+                let size = img.pixelSize
+                existingRecords.append(RecentRecord(
+                    id: legacyID,
+                    name: L("历史截图"),
+                    date: vals?.creationDate ?? Date(),
+                    pixelWidth: Int(size.width.rounded()),
+                    pixelHeight: Int(size.height.rounded()),
+                    byteSize: vals?.fileSize ?? 0
+                ))
+                existingIDs.insert(legacyID)
+                addedAny = true
+            } catch {
+                allSucceeded = false
+            }
+        }
+
+        if addedAny {
+            existingRecords.sort { $0.date > $1.date }
+            let trimmed = enforceLimits(existingRecords)
+            saveIndex(trimmed)
+            publish(trimmed)
+        }
+
+        if allSucceeded {
+            defaults?.set(true, forKey: Self.legacyMigrationKey)
+        }
+        return allSucceeded
     }
 
     func thumbnail(for item: RecentItem) -> NSImage? {
