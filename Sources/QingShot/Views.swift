@@ -132,8 +132,11 @@ struct ContentView: View {
                 SidebarActionButton(title: L("导入图片"), icon: "photo.on.rectangle", key: "⌘O", disabled: model.busy || model.recordStarting) {
                     model.openImage()
                 }
-                SidebarActionButton(title: L("拼接长图"), icon: "rectangle.on.rectangle", key: "", disabled: model.busy || model.recordStarting) {
-                    model.stitch()
+                SidebarActionButton(title: L("拼接长图"), icon: "rectangle.split.1x2", key: "", disabled: model.busy || model.recordStarting) {
+                    model.startScrollStitch()
+                }
+                .contextMenu {
+                    Button(L("从图片拼接…")) { model.stitch() }
                 }
                 SidebarActionButton(
                     title: model.recording ? L("停止录屏") : L("录制主屏"),

@@ -23,6 +23,7 @@ final class MenuBarPopoverPanel: NSPanel {
         model: ShotModel,
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
+        onScrollStitch: @escaping () -> Void,
         onOpenMain: @escaping () -> Void,
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
@@ -41,6 +42,7 @@ final class MenuBarPopoverPanel: NSPanel {
             model: model,
             shortcuts: shortcuts,
             onCapture: onCapture,
+            onScrollStitch: onScrollStitch,
             onOpenMain: onOpenMain,
             onOpenRecent: onOpenRecent,
             onCopyRecent: onCopyRecent,
@@ -57,6 +59,7 @@ final class MenuBarPopoverPanel: NSPanel {
         model: ShotModel,
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
+        onScrollStitch: @escaping () -> Void,
         onOpenMain: @escaping () -> Void,
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
@@ -75,6 +78,10 @@ final class MenuBarPopoverPanel: NSPanel {
             onCapture: { [weak self] mode in
                 self?.close()
                 onCapture(mode)
+            },
+            onScrollStitch: { [weak self] in
+                self?.close()
+                onScrollStitch()
             },
             onOpenMain: { [weak self] in
                 self?.close()
@@ -185,6 +192,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var prefs = PreferencesStore.shared
 
     let onCapture: (String) -> Void
+    let onScrollStitch: () -> Void
     let onOpenMain: () -> Void
     let onOpenRecent: (RecentItem) -> Void
     let onCopyRecent: (RecentItem) -> Bool
@@ -296,6 +304,14 @@ struct MenuBarPopoverView: View {
                     isDisabled: model.busy || model.recording || model.recordStarting
                 ) {
                     onCapture("ocr")
+                }
+                PopoverActionRow(
+                    icon: "rectangle.split.1x2",
+                    title: L("拼接长图…"),
+                    trailing: nil,
+                    isDisabled: model.busy || model.recording || model.recordStarting
+                ) {
+                    onScrollStitch()
                 }
                 PopoverActionRow(
                     icon: "macwindow",

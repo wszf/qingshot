@@ -49,6 +49,7 @@ struct OCRResultData {
     var ocrSourceImage: NSImage?
     var didRequestScreenAccess = false
     var captureSession: FrozenCaptureSession?
+    var scrollStitchSession: ScrollStitchSession?
     var inlineBackup: InlineBackup?
     var recorder: ScreenRecorder?
     let recentStore: RecentCaptureStore
@@ -328,6 +329,64 @@ struct OCRResultData {
         ocrSheetNotice = L("已复制识别文字")
         status = L("已复制识别文字")
     }
+    func startScrollStitch() {
+        guard !busy, !recording, !recordStarting, scrollStitchSession == nil else { return }
+        guard ensureScreenCaptureAccess() else { return }
+        busy = true
+        postCapture.close()
+        let wasVisible = window?.isVisible ?? false
+        window?.orderOut(nil)
+        pins.forEach { $0.orderOut(nil) }
+        NSApp.hide(nil)
+        status = L("请选择需要滚动拼接的区域 · Esc 取消")
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self else { return }
+            do {
+                let snapshot = try await FrozenCapture.take()
+                NSApp.unhide(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                let session = FrozenCaptureSession(snapshot: snapshot) { [weak self] rect, initialImage in
+                    guard let self else { return }
+                    self.captureSession = nil
+                    guard rect.width >= 20, rect.height >= 20 else {
+                        self.busy = false
+                        self.pins.forEach { $0.orderFrontRegardless() }
+                        self.status = L("已取消截图")
+                        if wasVisible { self.showWindow() }
+                        return
+                    }
+                    let stitcher = ScrollStitchSession(selectionRect: rect, initialImage: initialImage) { [weak self] stitched in
+                        guard let self else { return }
+                        self.scrollStitchSession = nil
+                        self.busy = false
+                        self.pins.forEach { $0.orderFrontRegardless() }
+                        if let stitched {
+                            self.load(stitched, name: L("拼接长图"))
+                            self.showQuickPanel()
+                            self.status = L("长图拼接完成")
+                        } else {
+                            self.status = L("已取消拼接长图")
+                            if wasVisible { self.showWindow() }
+                        }
+                    }
+                    self.scrollStitchSession = stitcher
+                    self.status = L("点击「开始」后向下滚动页面")
+                    stitcher.start()
+                }
+                self.captureSession = session
+                session.start()
+            } catch {
+                NSApp.unhide(nil)
+                self.busy = false
+                self.pins.forEach { $0.orderFrontRegardless() }
+                self.status = L("截图失败，请检查屏幕录制权限")
+                if wasVisible { self.showWindow() }
+            }
+        }
+    }
+
     func stitch() {
         let p = NSOpenPanel(); p.allowedContentTypes = [.png,.jpeg]; p.allowsMultipleSelection = true; p.message = L("选择至少两张图片，按文件名升序从上到下拼接。")
         guard p.runModal() == .OK,p.urls.count >= 2 else {return}

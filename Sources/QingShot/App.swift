@@ -65,7 +65,9 @@ import Sparkle
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool {model.showWindow();return true}
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if model.recording || model.recordStarting {model.alert(L("请先停止录屏"),L("录屏文件完成保存后再退出轻截图。"));return .terminateCancel}
-        model.captureSession?.cancel();return .terminateNow
+        model.captureSession?.cancel()
+        model.scrollStitchSession?.cancel()
+        return .terminateNow
     }
     func item(_ title:String,_ action:Selector,_ key:String = "") -> NSMenuItem {let i = NSMenuItem(title:title,action:action,keyEquivalent:key);i.target = self;return i}
     func setupMenu() {
@@ -73,7 +75,7 @@ import Sparkle
         let appRoot = NSMenuItem();let app = NSMenu();appRoot.submenu = app;main.addItem(appRoot)
         app.addItem(item(L("关于轻截图"),#selector(about)));app.addItem(item(L("检查更新…"),#selector(checkForUpdates)));app.addItem(item(L("设置…"),#selector(settings),","));app.addItem(.separator());app.addItem(item(L("退出轻截图"),#selector(quit),"q"))
         let fileRoot = NSMenuItem(title:L("文件"),action:nil,keyEquivalent:"");let file = NSMenu(title:L("文件"));fileRoot.submenu = file;main.addItem(fileRoot)
-        file.addItem(item(L("区域截图"),#selector(area),"n"));file.addItem(item(L("导入图片…"),#selector(openImage),"o"));file.addItem(item(L("导出 PNG…"),#selector(save),"s"));file.addItem(item(L("拼接长图…"),#selector(stitch)));file.addItem(.separator());file.addItem(item(L("关闭窗口"),#selector(closeWindow),"w"))
+        file.addItem(item(L("区域截图"),#selector(area),"n"));file.addItem(item(L("导入图片…"),#selector(openImage),"o"));file.addItem(item(L("导出 PNG…"),#selector(save),"s"));file.addItem(item(L("拼接长图…"),#selector(scrollStitch)));file.addItem(item(L("从图片拼接…"),#selector(stitch)));file.addItem(.separator());file.addItem(item(L("关闭窗口"),#selector(closeWindow),"w"))
         let editRoot = NSMenuItem(title:L("编辑"),action:nil,keyEquivalent:"");let edit = NSMenu(title:L("编辑"));editRoot.submenu = edit;main.addItem(editRoot)
         edit.addItem(item(L("撤销标注 / 裁剪"),#selector(undo),"z"));let redo = item(L("重做"),#selector(redoAction),"z");redo.keyEquivalentModifierMask = [.command,.shift];edit.addItem(redo)
         edit.addItem(.separator());edit.addItem(item(L("复制图片"),#selector(copyImage),"c"));edit.addItem(item(L("粘贴图片"),#selector(paste),"v"));edit.addItem(NSMenuItem(title:L("全选"),action:#selector(NSText.selectAll(_:)),keyEquivalent:"a"))
@@ -114,6 +116,7 @@ import Sparkle
             model: model,
             shortcuts: shortcuts,
             onCapture: { [weak self] mode in self?.model.capture(mode) },
+            onScrollStitch: { [weak self] in self?.scrollStitch() },
             onOpenMain: { [weak self] in self?.show() },
             onOpenRecent: { [weak self] item in self?.model.openRecent(item) },
             onCopyRecent: { [weak self] item in self?.model.copyRecent(item) ?? false },
@@ -165,6 +168,7 @@ import Sparkle
     @objc func paste() {if let text = NSApp.keyWindow?.firstResponder as? NSTextView {text.paste(nil)} else {model.paste()}}
     @objc func undo() {model.undo()}
     @objc func redoAction() {model.redo()}
+    @objc func scrollStitch() {model.startScrollStitch()}
     @objc func stitch() {model.stitch()}
     @objc func pin() {model.pin()}
     @objc func demo() {model.demo()}

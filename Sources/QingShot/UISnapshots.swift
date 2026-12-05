@@ -87,6 +87,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 model: model,
                 shortcuts: shortcuts,
                 onCapture: { _ in },
+                onScrollStitch: {},
                 onOpenMain: {},
                 onOpenRecent: { _ in },
                 onCopyRecent: { _ in true },
@@ -96,7 +97,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 onOpenSettings: {},
                 onQuit: {}
             )
-            generated.append(render(popoverView, size: CGSize(width: 282, height: 506), isDark: isDark, to: outURL.appendingPathComponent("menubar-\(suffix).png")))
+            generated.append(render(popoverView, size: CGSize(width: 282, height: 536), isDark: isDark, to: outURL.appendingPathComponent("menubar-\(suffix).png")))
 
             // 2. Settings — General
             let settingsGeneral = SettingsShellView(store: shortcuts, initialTab: .general)

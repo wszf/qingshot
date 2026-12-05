@@ -213,6 +213,7 @@ enum FrozenCapture {
     private let autoDetectWindows: Bool
     private let windowCapturer: (any WindowImageCapturing)?
     private let completion: ((NSImage?) -> Void)?
+    private let regionCompletion: ((NSRect, NSImage?) -> Void)?
     private let onInlineEnd: ((Bool) -> Void)?
     private let model: ShotModel?
     private var windows: [FrozenOverlayWindow] = []
@@ -233,6 +234,18 @@ enum FrozenCapture {
         self.autoDetectWindows = autoDetectWindows
         self.windowCapturer = windowCapturer ?? SCWindowCapturer(scWindows: snapshot.scWindows)
         self.completion = completion
+        self.regionCompletion = nil
+        self.onInlineEnd = nil
+        self.model = nil
+    }
+
+    init(snapshot: FrozenCapture.Snapshot, autoDetectWindows: Bool = WindowDetection.isEnabled(), onRegionSelected: @escaping (NSRect, NSImage?) -> Void) {
+        self.snapshot = snapshot
+        self.mode = "area"
+        self.autoDetectWindows = autoDetectWindows
+        self.windowCapturer = nil
+        self.completion = nil
+        self.regionCompletion = onRegionSelected
         self.onInlineEnd = nil
         self.model = nil
     }
@@ -243,6 +256,7 @@ enum FrozenCapture {
         self.autoDetectWindows = autoDetectWindows
         self.windowCapturer = windowCapturer ?? SCWindowCapturer(scWindows: snapshot.scWindows)
         self.completion = nil
+        self.regionCompletion = nil
         self.onInlineEnd = onInlineEnd
         self.model = model
     }
@@ -501,7 +515,12 @@ enum FrozenCapture {
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
         overlayViews.removeAll()
-        completion?(result)
+        if let regionCompletion {
+            if let rect { regionCompletion(rect, result) }
+            else { regionCompletion(.zero, nil) }
+        } else {
+            completion?(result)
+        }
     }
 }
 

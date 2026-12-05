@@ -305,6 +305,65 @@ import Vision
         migStore.migrateLegacyHistoryIfNeeded(from:legacyDir,defaults:migDefaults)
         check(migStore.items.count == 1,"Legacy History migration is idempotent")
         check(MarkTool.pen.icon == "scribble.variable","Pen tool uses clear scribble icon")
+        // Stage 3: Pure-function vertical scroll overlap detection & stitching tests
+        let tallDoc = Renderer.bitmap(size:CGSize(width:300,height:900)) {
+            let palette:[UInt32] = [0x1F2937,0x374151,0x0D8A72,0x2563EB,0x7C3AED,0xDB2777,0xEA580C,0xCA8A04,0x16A34A]
+            for i in 0..<18 {
+                let y = CGFloat(i * 50)
+                NSColor(hex:palette[i % palette.count]).setFill()
+                NSBezierPath(rect:CGRect(x:0,y:y,width:300,height:50)).fill()
+                // Unique horizontal pattern per band so every row has distinct texture
+                NSColor.white.withAlphaComponent(0.85).setFill()
+                NSBezierPath(rect:CGRect(x:CGFloat(14 + (i * 19) % 180),y:y + 12,width:80,height:10)).fill()
+                ("ROW-\(i)-BAND-\(i * 7)" as NSString).draw(
+                    at:CGPoint(x:20,y:y + 24),
+                    withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:14,weight:.bold),.foregroundColor:NSColor.white]
+                )
+            }
+        }
+        let tallCG = tallDoc.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+        let frame0 = tallCG.cropping(to:CGRect(x:0,y:0,width:300,height:360))!
+        let frame1 = tallCG.cropping(to:CGRect(x:0,y:120,width:300,height:360))!
+        let frame2 = tallCG.cropping(to:CGRect(x:0,y:260,width:300,height:360))!
+        let frame3 = tallCG.cropping(to:CGRect(x:0,y:420,width:300,height:360))!
+        check(ScrollStitchEngine.detectOverlap(previous:frame0,next:frame0,ignoreFixedMargins:false) == .unchanged,"ScrollStitchEngine detects unchanged frame")
+        let match01 = ScrollStitchEngine.detectOverlap(previous:frame0,next:frame1,ignoreFixedMargins:false)
+        if case .matched(let shift,_,_,_) = match01 {
+            check(abs(shift - 120) <= 1,"ScrollStitchEngine detects exact plain downward scroll shift (\(shift))")
+        } else {
+            check(false,"ScrollStitchEngine detects exact plain downward scroll shift")
+        }
+        let seq = ScrollStitchEngine.stitchSequence([frame0,frame0,frame1,frame2,frame3],ignoreFixedMargins:false)
+        check(seq != nil && seq!.stitchedCount == 4 && abs(seq!.image.height - 780) <= 3,"ScrollStitchEngine stitches multi-frame sequence to expected height")
+        // Sticky header (40px) + sticky footer (30px) test
+        func makeStickyFrame(scrollOffset:Int) -> CGImage {
+            let img = Renderer.bitmap(size:CGSize(width:300,height:360)) {
+                // Draw scrollable middle from tallDoc
+                if let slice = tallCG.cropping(to:CGRect(x:0,y:scrollOffset,width:300,height:290)) {
+                    Renderer.drawImage(NSImage(pixelImage:slice),in:CGRect(x:0,y:40,width:300,height:290))
+                }
+                // Sticky top header (40px)
+                NSColor(hex:0x111827).setFill()
+                NSBezierPath(rect:CGRect(x:0,y:0,width:300,height:40)).fill()
+                ("STICKY HEADER" as NSString).draw(at:CGPoint(x:16,y:10),withAttributes:[.font:NSFont.boldSystemFont(ofSize:14),.foregroundColor:NSColor.white])
+                // Sticky bottom footer (30px)
+                NSColor(hex:0x0F172A).setFill()
+                NSBezierPath(rect:CGRect(x:0,y:330,width:300,height:30)).fill()
+                ("STICKY FOOTER" as NSString).draw(at:CGPoint(x:16,y:337),withAttributes:[.font:NSFont.boldSystemFont(ofSize:12),.foregroundColor:NSColor.lightGray])
+            }
+            return img.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+        }
+        let sticky0 = makeStickyFrame(scrollOffset:0)
+        let sticky1 = makeStickyFrame(scrollOffset:110)
+        let sticky2 = makeStickyFrame(scrollOffset:230)
+        let stickyMatch = ScrollStitchEngine.detectOverlap(previous:sticky0,next:sticky1,ignoreFixedMargins:true)
+        if case .matched(let shift,let topF,let botF,_) = stickyMatch {
+            check(abs(shift - 110) <= 1 && topF >= 35 && botF >= 25,"ScrollStitchEngine detects scroll shift while ignoring sticky header/footer (shift=\(shift), top=\(topF), bot=\(botF))")
+        } else {
+            check(false,"ScrollStitchEngine detects scroll shift while ignoring sticky header/footer")
+        }
+        let stickySeq = ScrollStitchEngine.stitchSequence([sticky0,sticky1,sticky2],ignoreFixedMargins:true)
+        check(stickySeq != nil && stickySeq!.stitchedCount == 3 && abs(stickySeq!.image.height - 590) <= 4,"ScrollStitchEngine stitches sticky-chrome frames without duplicating bars")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)
