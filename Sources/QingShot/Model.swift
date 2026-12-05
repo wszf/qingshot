@@ -33,6 +33,7 @@ struct OCRResultData {
     @Published var busy = false
     @Published var recording = false
     @Published var recordStarting = false
+    @Published var recordingElapsedSeconds = 0
     @Published var showOCR = false
     @Published var ocrText = ""
     @Published var ocrResult: OCRResultData?
@@ -52,7 +53,14 @@ struct OCRResultData {
     var scrollStitchSession: ScrollStitchSession?
     var inlineBackup: InlineBackup?
     var recorder: ScreenRecorder?
+    private var recordingTimer: Timer?
     let recentStore: RecentCaptureStore
+
+    var recordingDurationText: String {
+        let mins = recordingElapsedSeconds / 60
+        let secs = recordingElapsedSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
     private var recentSink: AnyCancellable?
 
     init(recentStore: RecentCaptureStore? = nil) {
@@ -401,23 +409,86 @@ struct OCRResultData {
     }
     func deleteHistory(_ item: RecentItem) { recentStore.delete(item) }
     func startRecording() {
-        guard !recording,!busy,!recordStarting else {return}
-        guard ensureScreenCaptureAccess() else {return}
-        let p = NSSavePanel(); p.allowedContentTypes = [.mpeg4Movie]; p.nameFieldStringValue = "QingShot-\(Int(Date().timeIntervalSince1970)).mp4"
-        guard p.runModal() == .OK,let url = p.url else {return}
-        recordStarting = true; status = L("正在准备录制主显示器…")
-        let r = ScreenRecorder(); recorder = r
+        guard !recording, !busy, !recordStarting else { return }
+        guard ensureScreenCaptureAccess() else { return }
+        let saveDir = PreferencesStore.shared.recordingDirectoryURL
+        do {
+            try FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
+        } catch {
+            alert(L("无法开始录屏"), error.localizedDescription)
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let filename = "QingShot-\(formatter.string(from: Date())).mp4"
+        let url = saveDir.appendingPathComponent(filename)
+
+        recordStarting = true
+        recordingElapsedSeconds = 0
+        status = L("正在准备录制主显示器…")
+        let r = ScreenRecorder()
+        recorder = r
         r.finished = { [weak self] error in
-            guard let self else {return}; self.recording = false; self.recordStarting = false; self.recorder = nil
-            self.showWindow()
-            if let error {self.alert(L("录屏失败"),error.localizedDescription)} else {self.status = L("录屏已保存：{0}" ,"\(url.lastPathComponent)"); NSWorkspace.shared.activateFileViewerSelecting([url])}
+            guard let self else { return }
+            self.stopRecordingTimer()
+            self.recording = false
+            self.recordStarting = false
+            self.recorder = nil
+            if let error {
+                self.showWindow()
+                self.alert(L("录屏失败"), error.localizedDescription)
+            } else {
+                self.status = L("录屏已保存：{0}", "\(url.lastPathComponent)")
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
         }
         Task {
-            do { try await r.start(url:url); recording = true; recordStarting = false; status = L("正在录制主显示器（无音频）· 菜单栏可停止"); window?.orderOut(nil) }
-            catch {recordStarting = false; recorder = nil; alert(L("无法开始录屏"),error.localizedDescription)}
+            do {
+                try await r.start(url: url)
+                recording = true
+                recordStarting = false
+                recordingElapsedSeconds = 0
+                startRecordingTimer()
+                status = L("正在录制主显示器（无音频）· 菜单栏可停止")
+                window?.orderOut(nil)
+            } catch {
+                stopRecordingTimer()
+                recordStarting = false
+                recorder = nil
+                alert(L("无法开始录屏"), error.localizedDescription)
+            }
         }
     }
-    func stopRecording() { guard recording else {return}; recording = false; recordStarting = true; status = L("正在完成录屏文件…"); Task { do { try await recorder?.stop() } catch {recordStarting = false; alert(L("停止录屏失败"),error.localizedDescription)} } }
+
+    func stopRecording() {
+        guard recording else { return }
+        stopRecordingTimer()
+        recording = false
+        recordStarting = true
+        status = L("正在完成录屏文件…")
+        Task {
+            do { try await recorder?.stop() }
+            catch {
+                recordStarting = false
+                alert(L("停止录屏失败"), error.localizedDescription)
+            }
+        }
+    }
+
+    private func startRecordingTimer() {
+        stopRecordingTimer()
+        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.recording else { return }
+                self.recordingElapsedSeconds += 1
+            }
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+    }
     func ensureScreenCaptureAccess() -> Bool {
         if CGPreflightScreenCaptureAccess() {return true}
         // Request once per process; the request itself can grant access immediately.

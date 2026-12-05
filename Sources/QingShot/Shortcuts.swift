@@ -3,12 +3,31 @@ import SwiftUI
 import Carbon
 
 enum CaptureAction: String, CaseIterable, Identifiable {
-    case area, window, full
+    case area, window, full, record
     var id: String { rawValue }
-    var title: String { switch self { case .area: return L("区域截图"); case .window: return L("窗口截图"); case .full: return L("全屏截图") } }
-    var icon: String { switch self { case .area: return "viewfinder"; case .window: return "macwindow"; case .full: return "display" } }
+    var title: String {
+        switch self {
+        case .area: return L("区域截图")
+        case .window: return L("窗口截图")
+        case .full: return L("全屏截图")
+        case .record: return L("录制主屏")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .area: return "viewfinder"
+        case .window: return "macwindow"
+        case .full: return "display"
+        case .record: return "record.circle"
+        }
+    }
     var hotkeyID: UInt32 { UInt32(Self.allCases.firstIndex(of:self)! + 1) }
-    var defaultShortcut: CaptureShortcut { CaptureShortcut(keyCode:UInt32([kVK_ANSI_2,kVK_ANSI_3,kVK_ANSI_4][Int(hotkeyID)-1]), modifiers:UInt32(controlKey | shiftKey)) }
+    var defaultShortcut: CaptureShortcut {
+        CaptureShortcut(
+            keyCode: UInt32([kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5][Int(hotkeyID) - 1]),
+            modifiers: UInt32(controlKey | shiftKey)
+        )
+    }
 }
 struct CaptureShortcut: Codable, Equatable {
     let keyCode: UInt32
@@ -53,6 +72,7 @@ final class CarbonHotkeys: HotkeyRegistering {
 @MainActor final class ShortcutStore: ObservableObject {
     static let shared = ShortcutStore()
     static let defaultsKey = "captureShortcuts.v1"
+    static let recordDefaultMigratedKey = "captureShortcuts.recordDefaultMigrated.v1"
     @Published private(set) var bindings: [String:CaptureShortcut]
     @Published private(set) var errors: [String:String] = [:]
     @Published private(set) var recording: CaptureAction?
@@ -69,8 +89,18 @@ final class CarbonHotkeys: HotkeyRegistering {
         if let data = defaults.data(forKey:Self.defaultsKey),let stored = try? JSONDecoder().decode([String:CaptureShortcut].self,from:data) {
             var clean: [String:CaptureShortcut] = [:]
             for action in CaptureAction.allCases {if let shortcut = stored[action.rawValue],shortcut.validationError == nil,!clean.values.contains(shortcut) {clean[action.rawValue] = shortcut}}
+            if !defaults.bool(forKey:Self.recordDefaultMigratedKey) {
+                defaults.set(true,forKey:Self.recordDefaultMigratedKey)
+                if clean[CaptureAction.record.rawValue] == nil && !clean.values.contains(CaptureAction.record.defaultShortcut) {
+                    clean[CaptureAction.record.rawValue] = CaptureAction.record.defaultShortcut
+                    if let encoded = try? JSONEncoder().encode(clean) { defaults.set(encoded, forKey: Self.defaultsKey) }
+                }
+            }
             bindings = clean
-        } else {bindings = initial}
+        } else {
+            defaults.set(true,forKey:Self.recordDefaultMigratedKey)
+            bindings = initial
+        }
     }
     func refreshLanguage() {
         cancelRecording()
@@ -146,7 +176,7 @@ final class CarbonHotkeys: HotkeyRegistering {
     func show() {
         if window == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 820, height: 626),
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 674),
                 styleMask: [.titled, .closable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false

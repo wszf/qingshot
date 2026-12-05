@@ -140,8 +140,8 @@ struct ContentView: View {
                 }
                 SidebarActionButton(
                     title: model.recording ? L("停止录屏") : L("录制主屏"),
-                    icon: "record.circle",
-                    key: model.recording ? "●" : "",
+                    icon: model.recording ? "record.circle.fill" : "record.circle",
+                    key: model.recording ? model.recordingDurationText : shortcuts.display(.record),
                     iconColor: model.recording ? Theme.danger : Theme.accent,
                     disabled: model.busy || model.recordStarting
                 ) {

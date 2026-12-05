@@ -74,6 +74,8 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
 
 @MainActor final class PreferencesStore: ObservableObject {
     static let shared = PreferencesStore()
+    nonisolated static let recordingDirectoryKey = "recordingDirectory.v1"
+
     private let defaults: UserDefaults
     @Published var postCaptureMode: PostCaptureMode {
         didSet { PostCaptureMode.save(postCaptureMode, in: defaults) }
@@ -84,12 +86,44 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
     @Published var ocrLanguage: OCRLanguage {
         didSet { OCRLanguage.save(ocrLanguage, in: defaults) }
     }
+    @Published var recordingDirectoryPath: String {
+        didSet {
+            if recordingDirectoryPath.isEmpty {
+                defaults.removeObject(forKey: Self.recordingDirectoryKey)
+            } else {
+                defaults.set(recordingDirectoryPath, forKey: Self.recordingDirectoryKey)
+            }
+        }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.postCaptureMode = PostCaptureMode.stored(in: defaults)
         self.autoDetectWindows = WindowDetection.isEnabled(in: defaults)
         self.ocrLanguage = OCRLanguage.stored(in: defaults)
+        self.recordingDirectoryPath = defaults.string(forKey: Self.recordingDirectoryKey) ?? ""
+    }
+
+    static var defaultRecordingDirectory: URL {
+        FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies", isDirectory: true)
+    }
+
+    var recordingDirectoryURL: URL {
+        if !recordingDirectoryPath.isEmpty {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: recordingDirectoryPath, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: recordingDirectoryPath, isDirectory: true)
+            }
+        }
+        return Self.defaultRecordingDirectory
+    }
+
+    var recordingDirectoryDisplay: String {
+        if recordingDirectoryPath.isEmpty {
+            return L("影片 (~/Movies)")
+        }
+        return (recordingDirectoryPath as NSString).abbreviatingWithTildeInPath
     }
 
     static func resetStoredPreferences(in defaults: UserDefaults) {
@@ -98,6 +132,7 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         defaults.removeObject(forKey: PostCaptureMode.defaultsKey)
         defaults.removeObject(forKey: WindowDetection.defaultsKey)
         defaults.removeObject(forKey: OCRLanguage.defaultsKey)
+        defaults.removeObject(forKey: recordingDirectoryKey)
     }
 
     @discardableResult
@@ -112,6 +147,7 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         postCaptureMode = .editor
         autoDetectWindows = true
         ocrLanguage = .auto
+        recordingDirectoryPath = ""
         updates.setAutomaticChecks(true)
         return shortcuts.restoreDefaults()
     }

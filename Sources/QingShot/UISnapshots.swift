@@ -88,6 +88,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 shortcuts: shortcuts,
                 onCapture: { _ in },
                 onScrollStitch: {},
+                onStartRecord: {},
                 onOpenMain: {},
                 onOpenRecent: { _ in },
                 onCopyRecent: { _ in true },
@@ -97,15 +98,15 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 onOpenSettings: {},
                 onQuit: {}
             )
-            generated.append(render(popoverView, size: CGSize(width: 282, height: 536), isDark: isDark, to: outURL.appendingPathComponent("menubar-\(suffix).png")))
+            generated.append(render(popoverView, size: CGSize(width: 282, height: 568), isDark: isDark, to: outURL.appendingPathComponent("menubar-\(suffix).png")))
 
             // 2. Settings — General
             let settingsGeneral = SettingsShellView(store: shortcuts, initialTab: .general)
-            generated.append(render(settingsGeneral, size: CGSize(width: 820, height: 626), isDark: isDark, to: outURL.appendingPathComponent("settings-general-\(suffix).png")))
+            generated.append(render(settingsGeneral, size: CGSize(width: 820, height: 674), isDark: isDark, to: outURL.appendingPathComponent("settings-general-\(suffix).png")))
 
             // 3. Settings — Shortcuts
             let settingsShortcuts = SettingsShellView(store: shortcuts, initialTab: .shortcuts)
-            generated.append(render(settingsShortcuts, size: CGSize(width: 820, height: 626), isDark: isDark, to: outURL.appendingPathComponent("settings-shortcuts-\(suffix).png")))
+            generated.append(render(settingsShortcuts, size: CGSize(width: 820, height: 674), isDark: isDark, to: outURL.appendingPathComponent("settings-shortcuts-\(suffix).png")))
 
             // 4. Quick Editor Panel A (with demo image + annotations + backdrop)
             let editorView = PostCaptureEditorView(

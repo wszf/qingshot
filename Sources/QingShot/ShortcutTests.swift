@@ -16,10 +16,13 @@ private final class FakeHotkeys:HotkeyRegistering {
         func check(_ ok:Bool,_ label:String) {print("\(ok ? "PASS" : "FAIL") \(label)");if !ok {failures += 1}}
         let defaults = UserDefaults(suiteName:"local.qingshot.test.\(UUID().uuidString)")!
         // Only remove this test's keys; never touch the actual application preferences.
-        defer {defaults.removeObject(forKey:ShortcutStore.defaultsKey)}
+        defer {
+            defaults.removeObject(forKey:ShortcutStore.defaultsKey)
+            defaults.removeObject(forKey:ShortcutStore.recordDefaultMigratedKey)
+        }
         let system = FakeHotkeys(), store = ShortcutStore(defaults:defaults,system:system)
         store.activate()
-        check(system.registered.count == 3,"Register defaults")
+        check(system.registered.count == CaptureAction.allCases.count && store.display(.record) == "⌃⇧5","Register defaults including record ⌃⇧5")
         let custom = CaptureShortcut(keyCode:UInt32(kVK_ANSI_8),modifiers:UInt32(controlKey | shiftKey))
         check(store.update(.area,to:custom) && system.registered[.area] == custom,"Replace hotkey immediately")
         check(!system.registered.values.contains(CaptureAction.area.defaultShortcut),"Old registration released")
@@ -39,7 +42,21 @@ private final class FakeHotkeys:HotkeyRegistering {
         system.blocked = CaptureAction.area.defaultShortcut
         check(!store.restoreDefaults() && system.registered[.area] == custom && store.shortcut(.full) == nil,"Default restore is transactional on conflict")
         system.blocked = nil
-        check(store.restoreDefaults() && system.registered.count == 3 && store.display(.area) == "⌃⇧2","Restore defaults and display labels")
+        check(store.restoreDefaults() && system.registered.count == CaptureAction.allCases.count && store.display(.area) == "⌃⇧2" && store.display(.record) == "⌃⇧5","Restore defaults and display labels")
+        // Verify upgrading from legacy 3-shortcut storage auto-populates ⌃⇧5 only when non-conflicting
+        let legacyDefaults = UserDefaults(suiteName:"local.qingshot.legacy-shortcut.\(UUID().uuidString)")!
+        defer {
+            legacyDefaults.removeObject(forKey:ShortcutStore.defaultsKey)
+            legacyDefaults.removeObject(forKey:ShortcutStore.recordDefaultMigratedKey)
+        }
+        let legacyConflict: [String: CaptureShortcut] = [
+            CaptureAction.area.rawValue: CaptureAction.record.defaultShortcut,
+            CaptureAction.window.rawValue: CaptureAction.window.defaultShortcut,
+            CaptureAction.full.rawValue: CaptureAction.full.defaultShortcut
+        ]
+        legacyDefaults.set(try! JSONEncoder().encode(legacyConflict), forKey: ShortcutStore.defaultsKey)
+        let migratedConflict = ShortcutStore(defaults: legacyDefaults, system: FakeHotkeys())
+        check(migratedConflict.shortcut(.record) == nil && migratedConflict.shortcut(.area) == CaptureAction.record.defaultShortcut,"Record default ⌃⇧5 is skipped when conflicting with existing binding")
         exit(failures == 0 ? 0 : 1)
     }
 }

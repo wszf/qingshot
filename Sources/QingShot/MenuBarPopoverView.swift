@@ -24,6 +24,7 @@ final class MenuBarPopoverPanel: NSPanel {
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
         onScrollStitch: @escaping () -> Void,
+        onStartRecord: @escaping () -> Void,
         onOpenMain: @escaping () -> Void,
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
@@ -43,6 +44,7 @@ final class MenuBarPopoverPanel: NSPanel {
             shortcuts: shortcuts,
             onCapture: onCapture,
             onScrollStitch: onScrollStitch,
+            onStartRecord: onStartRecord,
             onOpenMain: onOpenMain,
             onOpenRecent: onOpenRecent,
             onCopyRecent: onCopyRecent,
@@ -60,6 +62,7 @@ final class MenuBarPopoverPanel: NSPanel {
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
         onScrollStitch: @escaping () -> Void,
+        onStartRecord: @escaping () -> Void,
         onOpenMain: @escaping () -> Void,
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
@@ -82,6 +85,10 @@ final class MenuBarPopoverPanel: NSPanel {
             onScrollStitch: { [weak self] in
                 self?.close()
                 onScrollStitch()
+            },
+            onStartRecord: { [weak self] in
+                self?.close()
+                onStartRecord()
             },
             onOpenMain: { [weak self] in
                 self?.close()
@@ -193,6 +200,7 @@ struct MenuBarPopoverView: View {
 
     let onCapture: (String) -> Void
     let onScrollStitch: () -> Void
+    let onStartRecord: () -> Void
     let onOpenMain: () -> Void
     let onOpenRecent: (RecentItem) -> Void
     let onCopyRecent: (RecentItem) -> Bool
@@ -284,18 +292,44 @@ struct MenuBarPopoverView: View {
 
             dividerLine
 
-            // Action Rows (Stage 2: Capture & OCR + Open Main Editor)
+            // Action Rows (All Stage 1–4 features)
             VStack(spacing: 2) {
                 if model.recording {
-                    PopoverActionRow(
-                        icon: "stop.circle.fill",
-                        title: L("停止录屏"),
-                        trailing: "●",
-                        iconColor: Theme.danger,
-                        trailingColor: Theme.danger
-                    ) {
-                        onStopRecord()
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Theme.danger)
+                            .frame(width: 8, height: 8)
+                        Text(L("正在录屏"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.danger)
+                        Text(model.recordingDurationText)
+                            .font(Theme.Typography.mono(11.5, weight: .semibold))
+                            .foregroundStyle(Theme.danger)
+                        Spacer()
+                        Button(action: onStopRecord) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "stop.fill").font(.system(size: 9))
+                                Text(L("停止"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Theme.danger)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Theme.dangerTint)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                            .strokeBorder(Theme.danger.opacity(0.35), lineWidth: 0.5)
+                    )
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, 2)
                 }
                 PopoverActionRow(
                     icon: "text.viewfinder",
@@ -304,6 +338,16 @@ struct MenuBarPopoverView: View {
                     isDisabled: model.busy || model.recording || model.recordStarting
                 ) {
                     onCapture("ocr")
+                }
+                if !model.recording {
+                    PopoverActionRow(
+                        icon: "record.circle",
+                        title: L("录制主屏（无音频）"),
+                        trailing: shortcuts.display(.record),
+                        isDisabled: model.busy || model.recordStarting
+                    ) {
+                        onStartRecord()
+                    }
                 }
                 PopoverActionRow(
                     icon: "rectangle.split.1x2",

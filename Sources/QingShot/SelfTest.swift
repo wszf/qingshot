@@ -364,6 +364,17 @@ import Vision
         }
         let stickySeq = ScrollStitchEngine.stitchSequence([sticky0,sticky1,sticky2],ignoreFixedMargins:true)
         check(stickySeq != nil && stickySeq!.stitchedCount == 3 && abs(stickySeq!.image.height - 590) <= 4,"ScrollStitchEngine stitches sticky-chrome frames without duplicating bars")
+        // Stage 4: Recording directory preference default, persistence, and reset
+        let recSuite = "qingshot.stage4.self-test"
+        let recDefaults = UserDefaults(suiteName:recSuite)!
+        recDefaults.removePersistentDomain(forName:recSuite)
+        defer { recDefaults.removePersistentDomain(forName:recSuite) }
+        let recPrefs = PreferencesStore(defaults:recDefaults)
+        check(recPrefs.recordingDirectoryPath.isEmpty && recPrefs.recordingDirectoryURL == PreferencesStore.defaultRecordingDirectory,"Recording directory defaults to Movies")
+        recPrefs.recordingDirectoryPath = FileManager.default.temporaryDirectory.path
+        check(PreferencesStore(defaults:recDefaults).recordingDirectoryPath == FileManager.default.temporaryDirectory.path,"Custom recording directory persists")
+        PreferencesStore.resetStoredPreferences(in:recDefaults)
+        check(PreferencesStore(defaults:recDefaults).recordingDirectoryPath.isEmpty,"Reset stored preferences restores default recording directory")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

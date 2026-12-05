@@ -45,6 +45,7 @@ import Sparkle
     var shortcutObserver:AnyCancellable?
     var handler:EventHandlerRef?
     var recordObserver:AnyCancellable?
+    var recordTimerObserver:AnyCancellable?
     var languageObserver:AnyCancellable?
     func applicationDidFinishLaunching(_ notification:Notification) {
         AppearanceStore.shared.apply()
@@ -95,9 +96,34 @@ import Sparkle
             guard let self else { return }
             if !self.shortcuts.errors.isEmpty { self.model.status = L("部分快捷键被占用，请到设置中更换。") }
         }
-        recordObserver = model.$recording.receive(on: RunLoop.main).sink { [weak self] active in
-            self?.statusItem.button?.image = NSImage(systemSymbolName: active ? "record.circle.fill" : "viewfinder", accessibilityDescription: active ? L("正在录屏，点击菜单停止") : L("轻截图"))
-            self?.statusItem.button?.contentTintColor = active ? .systemRed : nil
+        recordObserver = model.$recording.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.refreshStatusBarRecordingState()
+        }
+        recordTimerObserver = model.$recordingElapsedSeconds.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self, self.model.recording else { return }
+            self.refreshStatusBarRecordingState()
+        }
+        refreshStatusBarRecordingState()
+    }
+
+    private func refreshStatusBarRecordingState() {
+        guard let button = statusItem?.button else { return }
+        if model.recording {
+            statusItem.length = NSStatusItem.variableLength
+            button.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: L("正在录屏，点击菜单停止"))
+            button.imagePosition = .imageLeading
+            button.contentTintColor = .systemRed
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.systemRed
+            ]
+            button.attributedTitle = NSAttributedString(string: " " + model.recordingDurationText, attributes: attrs)
+        } else {
+            statusItem.length = NSStatusItem.squareLength
+            button.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: L("轻截图"))
+            button.imagePosition = .imageOnly
+            button.contentTintColor = nil
+            button.title = ""
         }
     }
 
@@ -117,6 +143,7 @@ import Sparkle
             shortcuts: shortcuts,
             onCapture: { [weak self] mode in self?.model.capture(mode) },
             onScrollStitch: { [weak self] in self?.scrollStitch() },
+            onStartRecord: { [weak self] in self?.record() },
             onOpenMain: { [weak self] in self?.show() },
             onOpenRecent: { [weak self] item in self?.model.openRecent(item) },
             onCopyRecent: { [weak self] item in self?.model.copyRecent(item) ?? false },
@@ -148,7 +175,18 @@ import Sparkle
             guard let event,let context else {return noErr}
             var id = EventHotKeyID();GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&id)
             let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in guard delegate.shortcuts.recording == nil,let action = CaptureAction.allCases.first(where: {$0.hotkeyID == id.id}) else {return}; delegate.statusPopover.close(); delegate.model.capture(action.rawValue) };return noErr
+            Task { @MainActor in
+                guard delegate.shortcuts.recording == nil,
+                      let action = CaptureAction.allCases.first(where: { $0.hotkeyID == id.id }) else { return }
+                delegate.statusPopover.close()
+                if action == .record {
+                    if delegate.model.recording { delegate.model.stopRecording() }
+                    else { delegate.model.startRecording() }
+                } else {
+                    delegate.model.capture(action.rawValue)
+                }
+            }
+            return noErr
         },1,&spec,Unmanaged.passUnretained(self).toOpaque(),&handler)
         shortcuts.activate()
         if !shortcuts.errors.isEmpty {model.status = L("部分快捷键被占用，请到设置中更换。")}

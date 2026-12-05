@@ -52,7 +52,7 @@ struct SettingsShellView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.settings)
         }
-        .frame(width: 820, height: 626)
+        .frame(width: 820, height: 674)
         .tint(Theme.accent)
         .environment(\.locale, Locale(identifier: Localization.languageCode()))
         .onChange(of: selectedTab) { _, tab in
@@ -320,11 +320,57 @@ struct SettingsShellView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10.5)
+
+                        cardDivider
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("录屏保存目录"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(prefs.recordingDirectoryDisplay)
+                                    .font(Theme.Typography.mono(10.5, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            if !prefs.recordingDirectoryPath.isEmpty {
+                                Button {
+                                    prefs.recordingDirectoryPath = ""
+                                } label: {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(GhostButtonStyle(height: 26, horizontalPadding: 7))
+                                .help(L("恢复默认目录"))
+                            }
+                            Button {
+                                chooseRecordingDirectory()
+                            } label: {
+                                Text(L("选择目录…"))
+                            }
+                            .buttonStyle(GhostButtonStyle(height: 26, horizontalPadding: 10, fontSize: 11.5))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                     }
                 }
             }
             .padding(.horizontal, 28)
-            .padding(.vertical, 20)
+            .padding(.vertical, 16)
+        }
+    }
+
+    private func chooseRecordingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = prefs.recordingDirectoryURL
+        if panel.runModal() == .OK, let url = panel.url {
+            prefs.recordingDirectoryPath = url.path
         }
     }
 
@@ -418,6 +464,7 @@ struct SettingsShellView: View {
         case .area: return L("冻结屏幕并支持自动识别窗口或自由框选")
         case .window: return L("悬停高亮任意窗口并独立无遮挡截取")
         case .full: return L("截取光标所在显示器并进入居中编辑器")
+        case .record: return L("录制主显示器为 MP4（无音频），再次按下停止")
         }
     }
 

@@ -294,3 +294,11 @@
 "请缓慢向下滚动页面…" = "Scroll down smoothly…";
 "请选择需要滚动拼接的区域 · Esc 取消" = "Select a region to scroll-stitch · Esc to cancel";
 "长图拼接完成" = "Scroll stitch completed";
+"停止" = "Stop";
+"录制主屏（无音频）" = "Record Main Display (No Audio)";
+"录制主显示器为 MP4（无音频），再次按下停止" = "Record the main display to MP4 without audio; press again to stop";
+"录屏保存目录" = "Recording Save Folder";
+"影片 (~/Movies)" = "Movies (~/Movies)";
+"恢复默认目录" = "Reset to Default Folder";
+"正在录屏" = "Recording";
+"选择目录…" = "Choose Folder…";
