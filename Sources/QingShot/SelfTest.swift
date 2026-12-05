@@ -108,6 +108,79 @@ enum SelfTest {
         check(isRed(externalCrop,100,100),"External display below-left maps the selection correctly")
         let aboveFrame = frozen(2,NSRect(x:0,y:982,width:1512,height:982),mainCG)
         check(isRed(FrozenCapture.crop([aboveFrame],rect:NSRect(x:725,y:1389,width:100,height:100)),100,100),"Display above main maps the selection correctly")
+        // Window detection setting persistence and default
+        let detectSuite = "qingshot.window-detect.self-test"
+        let detectDefaults = UserDefaults(suiteName:detectSuite)!
+        detectDefaults.removePersistentDomain(forName:detectSuite)
+        check(WindowDetection.isEnabled(in:detectDefaults) == true,"Window detection defaults to enabled")
+        WindowDetection.setEnabled(false,in:detectDefaults)
+        check(WindowDetection.isEnabled(in:detectDefaults) == false,"Window detection disabled state persists")
+        WindowDetection.setEnabled(true,in:detectDefaults)
+        check(WindowDetection.isEnabled(in:detectDefaults) == true,"Window detection enabled state persists")
+        detectDefaults.removePersistentDomain(forName:detectSuite)
+        // Window detection coordinate conversion: main 2x display (0,0,1512,982)
+        let mainHeight:CGFloat = 982
+        let mainScreenRect = NSRect(x:0,y:0,width:1512,height:982)
+        let mainImageSize = CGSize(width:3024,height:1964)
+        let mainWindowCG = CGRect(x:100,y:50,width:800,height:600)
+        check(WindowDetection.cgRectToAppKitGlobal(mainWindowCG,mainDisplayHeight:mainHeight) == NSRect(x:100,y:332,width:800,height:600),"CG rect converts to AppKit global on main display")
+        let mainViewRect = WindowDetection.cgRectToOverlayView(mainWindowCG,screenFrame:mainScreenRect,mainDisplayHeight:mainHeight)
+        check(mainViewRect == NSRect(x:100,y:50,width:800,height:600),"CG rect converts to flipped overlay view on main display")
+        check(WindowDetection.overlayViewRectToAppKitGlobal(mainViewRect,screenFrame:mainScreenRect) == NSRect(x:100,y:332,width:800,height:600),"Overlay view rect round-trips to AppKit global on main display")
+        check(WindowDetection.overlayViewRectToImagePixels(mainViewRect,scale:2,imageSize:mainImageSize) == CGRect(x:200,y:100,width:1600,height:1200),"Main display 2x overlay rect converts to image pixels")
+        check(WindowDetection.overlayViewPointToCG(NSPoint(x:150,y:80),screenFrame:mainScreenRect,mainDisplayHeight:mainHeight) == CGPoint(x:150,y:80),"Main display view point converts to CG global")
+        // Window detection coordinate conversion: external 2x display at (-3008,-669,3008,1692)
+        let dellScreenRect = NSRect(x:-3008,y:-669,width:3008,height:1692)
+        let dellImageSize = CGSize(width:6016,height:3384)
+        // Dell top-left in CG is (-3008, 982 - 1023) = (-3008, -41).
+        // Marker in externalCG is at pixels (2000,1000,100,100) => view points (1000,500,50,50) => CG (-2008,459,50,50).
+        let dellMarkerCG = CGRect(x:-2008,y:459,width:50,height:50)
+        let dellMarkerView = WindowDetection.cgRectToOverlayView(dellMarkerCG,screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
+        check(dellMarkerView == NSRect(x:1000,y:500,width:50,height:50),"CG rect converts to overlay view on negative-coordinate external display")
+        let dellMarkerPixels = WindowDetection.overlayViewRectToImagePixels(dellMarkerView,scale:2,imageSize:dellImageSize)
+        check(dellMarkerPixels == CGRect(x:2000,y:1000,width:100,height:100),"External 2x overlay rect converts to image pixels")
+        let dellMarkerGlobal = WindowDetection.overlayViewRectToAppKitGlobal(dellMarkerView,screenFrame:dellScreenRect)
+        check(dellMarkerGlobal == NSRect(x:-2008,y:473,width:50,height:50),"External overlay rect converts to AppKit global")
+        check(isRed(FrozenCapture.crop([externalFrame],rect:dellMarkerGlobal),50,50),"Detected external window crops exact 2x marker pixels")
+        // Window near bottom of external display (negative AppKit Y)
+        let dellBottomCG = CGRect(x:-2958,y:1359,width:300,height:200)
+        check(WindowDetection.cgRectToAppKitGlobal(dellBottomCG,mainDisplayHeight:mainHeight) == NSRect(x:-2958,y:-577,width:300,height:200),"Negative AppKit Y window converts accurately on external display")
+        let dellBottomView = WindowDetection.cgRectToOverlayView(dellBottomCG,screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
+        check(dellBottomView == NSRect(x:50,y:1400,width:300,height:200),"Bottom external window maps to flipped view coordinates")
+        check(WindowDetection.overlayViewRectToImagePixels(dellBottomView,scale:2,imageSize:dellImageSize) == CGRect(x:100,y:2800,width:600,height:400),"Bottom external window maps to 2x image pixels")
+        // Hit testing: front-to-back priority, filtering invalid windows, spanning clip, and display fallback
+        let ownPID:pid_t = 9999
+        let ownWinID:CGWindowID = 500
+        let rawCandidates:[WindowCandidate] = [
+            WindowCandidate(id:1,ownerPID:ownPID,layer:0,alpha:1,bounds:CGRect(x:0,y:0,width:600,height:600),owner:"QingShot"),
+            WindowCandidate(id:ownWinID,ownerPID:1234,layer:0,alpha:1,bounds:CGRect(x:0,y:0,width:600,height:600),owner:"OwnWindowID"),
+            WindowCandidate(id:2,ownerPID:1234,layer:25,alpha:1,bounds:CGRect(x:0,y:0,width:600,height:600),owner:"MenuBar"),
+            WindowCandidate(id:3,ownerPID:1234,layer:0,alpha:0,bounds:CGRect(x:0,y:0,width:600,height:600),owner:"Invisible"),
+            WindowCandidate(id:4,ownerPID:1234,layer:0,alpha:1,bounds:CGRect(x:190,y:190,width:19,height:100),owner:"TooNarrow"),
+            WindowCandidate(id:5,ownerPID:1234,layer:0,alpha:1,bounds:CGRect(x:190,y:190,width:100,height:15),owner:"TooShort"),
+            WindowCandidate(id:6,ownerPID:1234,layer:0,alpha:1,bounds:CGRect(x:0,y:0,width:600,height:600),owner:"OffScreen",isOnScreen:false),
+            WindowCandidate(id:101,ownerPID:2000,layer:0,alpha:1,bounds:CGRect(x:100,y:100,width:400,height:300),owner:"FrontApp",title:"Front"),
+            WindowCandidate(id:102,ownerPID:2001,layer:0,alpha:1,bounds:CGRect(x:50,y:50,width:600,height:500),owner:"BackApp",title:"Back"),
+            WindowCandidate(id:103,ownerPID:2002,layer:0,alpha:1,bounds:CGRect(x:-400,y:100,width:800,height:600),owner:"SpanningApp",title:"Span"),
+            WindowCandidate(id:104,ownerPID:2003,layer:0,alpha:1,bounds:dellMarkerCG,owner:"DellApp",title:"Dell")
+        ]
+        let hitFront = WindowDetection.hitTest(cgPoint:CGPoint(x:200,y:200),candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:mainScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:mainImageSize)
+        check(hitFront.window?.id == 101 && hitFront.viewRect == NSRect(x:100,y:100,width:400,height:300) && hitFront.pixelRect == CGRect(x:200,y:200,width:800,height:600),"Hit test picks front-most valid window and skips invalid windows")
+        let hitBack = WindowDetection.hitTest(cgPoint:CGPoint(x:75,y:75),candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:mainScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:mainImageSize)
+        check(hitBack.window?.id == 102,"Hit test falls through to behind window when front does not contain point")
+        let hitMainFallback = WindowDetection.hitTest(cgPoint:CGPoint(x:1400,y:900),candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:mainScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:mainImageSize)
+        check(hitMainFallback.window == nil && hitMainFallback.viewRect == NSRect(x:0,y:0,width:1512,height:982) && hitMainFallback.globalRect == mainScreenRect && hitMainFallback.pixelRect == CGRect(x:0,y:0,width:3024,height:1964),"Hit test falls back to full main display when outside all windows")
+        let dellEmptyCG = WindowDetection.overlayViewPointToCG(NSPoint(x:100,y:100),screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
+        let hitDellFallback = WindowDetection.hitTest(cgPoint:dellEmptyCG,candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:dellScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:dellImageSize)
+        check(hitDellFallback.window == nil && hitDellFallback.viewRect == NSRect(x:0,y:0,width:3008,height:1692) && hitDellFallback.globalRect == dellScreenRect && hitDellFallback.pixelRect == CGRect(x:0,y:0,width:6016,height:3384),"Hit test falls back to full external display when outside all windows")
+        let dellSpanPoint = WindowDetection.overlayViewPointToCG(NSPoint(x:2900,y:200),screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
+        let hitSpanOnDell = WindowDetection.hitTest(cgPoint:dellSpanPoint,candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:dellScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:dellImageSize)
+        check(hitSpanOnDell.window?.id == 103 && hitSpanOnDell.viewRect == NSRect(x:2608,y:141,width:400,height:600) && hitSpanOnDell.globalRect == NSRect(x:-400,y:282,width:400,height:600) && hitSpanOnDell.pixelRect == CGRect(x:5216,y:282,width:800,height:1200),"Spanning window clips highlight and selection to external display")
+        let hitSpanOnMain = WindowDetection.hitTest(cgPoint:CGPoint(x:200,y:600),candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:mainScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:mainImageSize)
+        check(hitSpanOnMain.window?.id == 103 && hitSpanOnMain.viewRect == NSRect(x:0,y:100,width:400,height:600) && hitSpanOnMain.globalRect == NSRect(x:0,y:282,width:400,height:600) && hitSpanOnMain.pixelRect == CGRect(x:0,y:200,width:800,height:1200),"Spanning window clips highlight and selection to main display")
+        let dellWindowPoint = WindowDetection.overlayViewPointToCG(NSPoint(x:1025,y:525),screenFrame:dellScreenRect,mainDisplayHeight:mainHeight)
+        let hitDellWindow = WindowDetection.hitTest(cgPoint:dellWindowPoint,candidates:rawCandidates,excludingPID:ownPID,excludingWindowIDs:[ownWinID],screenFrame:dellScreenRect,mainDisplayHeight:mainHeight,scale:2,imageSize:dellImageSize)
+        check(hitDellWindow.window?.id == 104 && hitDellWindow.pixelRect == CGRect(x:2000,y:1000,width:100,height:100),"Hit test matches window on negative-coordinate external display")
         let joined = Renderer.stitch([demo,demo],overlap:60)!
         check(joined.pixelSize == CGSize(width:1200,height:1460),"Vertical stitch and overlap")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]

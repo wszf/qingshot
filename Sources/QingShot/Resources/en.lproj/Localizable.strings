@@ -198,6 +198,8 @@
 "居中小编辑器" = "Centered Editor";
 "在选区上直接标注" = "Annotate Selection";
 "仅影响区域截图和窗口截图；全屏截图使用居中小编辑器。" = "Applies to area and window captures. Full-screen captures always use the centered editor.";
+"截图时自动识别窗口" = "Auto-detect windows when capturing";
+"移动鼠标自动高亮下方窗口，单击直接选中，拖动仍可自由框选。" = "Highlight the window under the cursor, click to select it, or drag to select an area.";
 "拖到其他应用" = "Drag to another app";
 "主窗口" = "Main Window";
 "常规" = "General";

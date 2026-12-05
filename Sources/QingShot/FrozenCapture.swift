@@ -30,17 +30,11 @@ struct FrozenFrame {
     var scale: CGFloat { frame.width > 0 ? CGFloat(cgImage.width) / frame.width : 1 }
 }
 
-struct FrozenWindow {
-    let id: CGWindowID
-    let owner: String
-    let title: String
-    let frame: NSRect
-}
-
 enum FrozenCapture {
     struct Snapshot {
         let frames: [FrozenFrame]
-        let windows: [FrozenWindow]
+        let windows: [WindowCandidate]
+        let mainDisplayHeight: CGFloat
     }
 
     // Grabs every connected display at once, plus the on-screen window list, so the
@@ -49,12 +43,13 @@ enum FrozenCapture {
     static func take() async throws -> Snapshot {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownWindowIDs = Set(NSApp.windows.compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil })
         let excluded = content.applications.filter { $0.processID == ownPID }
         var screens: [CGDirectDisplayID: NSScreen] = [:]
         for screen in NSScreen.screens { if let id = screen.displayID { screens[id] = screen } }
-        // Snapshot the window list before grabbing displays so both describe the same moment.
-        let visible = Set(content.windows.filter { $0.isOnScreen && $0.windowLayer == 0 && $0.owningApplication?.processID != ownPID }.map(\.windowID))
-        let windows = onScreenWindows(ids: visible)
+        // Snapshot the window list once alongside display capture so hit testing matches the frozen frame.
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let windows = onScreenWindows(excludingPID: ownPID, excludingWindowIDs: ownWindowIDs)
         let shots = try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group -> [(CGDirectDisplayID, CGImage)] in
             for display in content.displays {
                 group.addTask {
@@ -79,27 +74,15 @@ enum FrozenCapture {
             return FrozenFrame(displayID: id, frame: screen.frame, image: NSImage(pixelImage: cg), cgImage: cg)
         }
         guard !frames.isEmpty else { throw CocoaError(.featureUnsupported) }
-        return Snapshot(frames: frames, windows: windows)
+        return Snapshot(frames: frames, windows: windows, mainDisplayHeight: mainHeight)
     }
 
     // CGWindowListCopyWindowInfo is documented front-to-back, which gives us both the
-    // hit-testing order and plain window frames. Intersect with ScreenCaptureKit's list
-    // so only windows visible in the frozen space are considered.
-    private static func onScreenWindows(ids: Set<CGWindowID>) -> [FrozenWindow] {
-        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+    // hit-testing order and plain CG window bounds at the exact freeze moment.
+    private static func onScreenWindows(excludingPID: pid_t, excludingWindowIDs: Set<CGWindowID>) -> [WindowCandidate] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.compactMap { info in
-            guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  ids.contains(number),
-                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0.01,
-                  let raw = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: raw as CFDictionary),
-                  rect.width >= 20, rect.height >= 20 else { return nil }
-            return FrozenWindow(id: number,
-                                owner: info[kCGWindowOwnerName as String] as? String ?? "",
-                                title: info[kCGWindowName as String] as? String ?? "",
-                                frame: NSRect(x: rect.minX, y: mainHeight - rect.maxY, width: rect.width, height: rect.height))
-        }
+        let candidates = WindowDetection.parseWindowList(list)
+        return WindowDetection.filterWindows(candidates, excludingPID: excludingPID, excludingWindowIDs: excludingWindowIDs)
     }
 
     // Crops a global (NSScreen space) rectangle out of the frozen frames at native pixel
@@ -109,12 +92,17 @@ enum FrozenCapture {
         let parts = frames.compactMap { source -> (FrozenFrame, CGRect, CGRect)? in
             let overlap = source.frame.intersection(rect)
             guard !overlap.isEmpty else { return nil }
-            let scale = source.scale
-            let crop = CGRect(x: (overlap.minX - source.frame.minX) * scale,
-                              y: (source.frame.maxY - overlap.maxY) * scale,
-                              width: overlap.width * scale,
-                              height: overlap.height * scale).integral
-                .intersection(CGRect(x: 0, y: 0, width: source.cgImage.width, height: source.cgImage.height))
+            let localOverlap = NSRect(
+                x: overlap.minX - source.frame.minX,
+                y: source.frame.maxY - overlap.maxY,
+                width: overlap.width,
+                height: overlap.height
+            )
+            let crop = WindowDetection.overlayViewRectToImagePixels(
+                localOverlap,
+                scale: source.scale,
+                imageSize: CGSize(width: source.cgImage.width, height: source.cgImage.height)
+            )
             guard !crop.isEmpty else { return nil }
             return (source, crop, CGRect(x: overlap.minX - rect.minX, y: rect.maxY - overlap.maxY, width: overlap.width, height: overlap.height))
         }
@@ -157,7 +145,8 @@ enum FrozenCapture {
         }
         lines += ["","windows:"]
         for window in snapshot.windows {
-            lines.append("  id=\(window.id) frame=\(window.frame) owner=\(window.owner) title=\(window.title)")
+            let appKitFrame = WindowDetection.cgRectToAppKitGlobal(window.bounds, mainDisplayHeight: snapshot.mainDisplayHeight)
+            lines.append("  id=\(window.id) cgBounds=\(window.bounds) frame=\(appKitFrame) owner=\(window.owner) title=\(window.title)")
         }
         try? lines.joined(separator:"\n").write(to:dir.appendingPathComponent("snapshot.txt"),atomically:true,encoding:.utf8)
     }
@@ -189,10 +178,12 @@ enum FrozenCapture {
 @MainActor final class FrozenCaptureSession {
     private let snapshot: FrozenCapture.Snapshot
     private let mode: String
+    private let autoDetectWindows: Bool
     private let completion: ((NSImage?) -> Void)?
     private let onInlineEnd: ((Bool) -> Void)?
     private let model: ShotModel?
     private var windows: [FrozenOverlayWindow] = []
+    private var overlayViews: [FrozenOverlayView] = []
     private var toolbar: NSPanel?
     private var monitor: Any?
     private var activeView: FrozenOverlayView?
@@ -202,17 +193,19 @@ enum FrozenCapture {
     private static let overlayLevel = NSWindow.Level.screenSaver
     private var isInline: Bool {model != nil && onInlineEnd != nil}
 
-    init(snapshot: FrozenCapture.Snapshot, mode: String, completion: @escaping (NSImage?) -> Void) {
+    init(snapshot: FrozenCapture.Snapshot, mode: String, autoDetectWindows: Bool = WindowDetection.isEnabled(), completion: @escaping (NSImage?) -> Void) {
         self.snapshot = snapshot
         self.mode = mode
+        self.autoDetectWindows = autoDetectWindows
         self.completion = completion
         self.onInlineEnd = nil
         self.model = nil
     }
 
-    init(snapshot: FrozenCapture.Snapshot, mode: String, model: ShotModel, onInlineEnd: @escaping (Bool) -> Void) {
+    init(snapshot: FrozenCapture.Snapshot, mode: String, model: ShotModel, autoDetectWindows: Bool = WindowDetection.isEnabled(), onInlineEnd: @escaping (Bool) -> Void) {
         self.snapshot = snapshot
         self.mode = mode
+        self.autoDetectWindows = autoDetectWindows
         self.completion = nil
         self.onInlineEnd = onInlineEnd
         self.model = model
@@ -229,8 +222,21 @@ enum FrozenCapture {
             window.level = Self.overlayLevel
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             window.acceptsMouseMovedEvents = true
-            let view = FrozenOverlayView(frame: frame, windows: snapshot.windows, mode: mode, inlineMode: isInline)
+            let view = FrozenOverlayView(
+                frame: frame,
+                windows: snapshot.windows,
+                mainDisplayHeight: snapshot.mainDisplayHeight,
+                mode: mode,
+                inlineMode: isInline,
+                autoDetectWindows: autoDetectWindows
+            )
             view.onCancel = { [weak self] in self?.cancel() }
+            view.onHoverActivated = { [weak self, weak view] in
+                guard let self, let view else { return }
+                for other in self.overlayViews where other !== view {
+                    other.clearHover()
+                }
+            }
             if isInline {
                 view.onInlineSelection = { [weak self, weak view] rect in
                     guard let self, let view else { return }
@@ -247,11 +253,15 @@ enum FrozenCapture {
             window.makeFirstResponder(view)
             window.orderFrontRegardless()
             windows.append(window)
+            overlayViews.append(view)
         }
         NSApp.activate(ignoringOtherApps: true)
         if let key = windows.first(where: { $0.frame.contains(mouse) }) ?? windows.first {
             key.makeKeyAndOrderFront(nil)
             key.makeFirstResponder(key.contentView)
+        }
+        if let initialView = overlayViews.first(where: { $0.containsGlobalPoint(mouse) }) {
+            initialView.updateHover(globalAppKitPoint: mouse)
         }
         installMonitor()
     }
@@ -267,6 +277,9 @@ enum FrozenCapture {
         inlineStarted = true
         activeView = view
         inlineSelection = rect
+        for other in overlayViews where other !== view {
+            other.lockSelection()
+        }
         model.beginInlineCapture(crop, name: mode == "window" ? L("窗口截图") : L("区域截图"))
         model.status = L("在选区上直接标注 · 回车复制 · Esc 取消")
         view.beginInlineAnnotation(model: model)
@@ -296,6 +309,7 @@ enum FrozenCapture {
         CaptureDebug.finish(selection: inlineSelection, output: kept ? model?.output() : nil)
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
+        overlayViews.removeAll()
         onInlineEnd?(kept)
     }
 
@@ -375,10 +389,12 @@ enum FrozenCapture {
     private func finish(_ rect: NSRect?) {
         guard !finished else { return }
         finished = true
+        removeMonitor()
         let result = rect.flatMap { FrozenCapture.crop(snapshot.frames, rect: $0) }
         CaptureDebug.finish(selection: rect, output: result)
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
+        overlayViews.removeAll()
         completion?(result)
     }
 }
@@ -396,19 +412,26 @@ final class FrozenOverlayWindow: NSWindow {
 private enum InlineHandle: CaseIterable {case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left}
 
 final class FrozenOverlayView: NSView {
+    private static let dragThreshold: CGFloat = 3
     private let frozen: FrozenFrame
-    private let windows: [FrozenWindow]
+    private let windows: [WindowCandidate]
+    private let mainDisplayHeight: CGFloat
     private let mode: String
     private let inlineMode: Bool
+    private let autoDetectWindows: Bool
     var onCapture: ((NSRect) -> Void)?
     var onCancel: (() -> Void)?
+    var onHoverActivated: (() -> Void)?
     var onInlineSelection: ((NSRect) -> Void)?
     var onInlineSelectionChanged: ((NSRect) -> Void)?
     var onInlineFinish: (() -> Void)?
     var onInlineCancel: (() -> Void)?
     private var start: NSPoint?
     private var current: NSPoint?
-    private var hovered: FrozenWindow?
+    private var isDraggingArea = false
+    private var isSelectionLocked = false
+    private var detectedHit: WindowHitResult?
+    private var hoveredWindow: WindowHitResult?
     private var inlineSelection: NSRect?
     private var inlineModel: ShotModel?
     private var revisionSink: AnyCancellable?
@@ -417,11 +440,20 @@ final class FrozenOverlayView: NSView {
     private var dragStart: NSPoint?
     private var dragOriginal: NSRect?
 
-    init(frame: FrozenFrame, windows: [FrozenWindow], mode: String, inlineMode: Bool = false) {
+    init(
+        frame: FrozenFrame,
+        windows: [WindowCandidate],
+        mainDisplayHeight: CGFloat,
+        mode: String,
+        inlineMode: Bool = false,
+        autoDetectWindows: Bool = true
+    ) {
         self.frozen = frame
         self.windows = windows
+        self.mainDisplayHeight = mainDisplayHeight
         self.mode = mode
         self.inlineMode = inlineMode
+        self.autoDetectWindows = autoDetectWindows
         super.init(frame: NSRect(origin: .zero, size: frame.frame.size))
     }
 
@@ -429,6 +461,31 @@ final class FrozenOverlayView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func containsGlobalPoint(_ point: NSPoint) -> Bool {
+        frozen.frame.contains(point)
+    }
+
+    func updateHover(globalAppKitPoint point: NSPoint) {
+        guard !isSelectionLocked else { return }
+        let local = NSPoint(x: point.x - frozen.frame.minX, y: frozen.frame.maxY - point.y)
+        updateHover(localPoint: local)
+    }
+
+    func clearHover() {
+        guard detectedHit != nil || hoveredWindow != nil else { return }
+        detectedHit = nil
+        hoveredWindow = nil
+        needsDisplay = true
+    }
+
+    func lockSelection() {
+        isSelectionLocked = true
+        start = nil
+        current = nil
+        isDraggingArea = false
+        clearHover()
+    }
 
     func beginInlineAnnotation(model: ShotModel) {
         inlineModel = model
@@ -444,7 +501,7 @@ final class FrozenOverlayView: NSView {
     // Selected region in NSScreen global coordinates.
     private var dragGlobalRect: NSRect? {
         guard let rect = dragRect else { return nil }
-        return NSRect(x: frozen.frame.minX + rect.minX, y: frozen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        return WindowDetection.overlayViewRectToAppKitGlobal(rect, screenFrame: frozen.frame)
     }
 
     private func localRect(_ global: NSRect) -> NSRect {
@@ -455,12 +512,43 @@ final class FrozenOverlayView: NSView {
         NSRect(x: frozen.frame.minX + local.minX, y: frozen.frame.maxY - local.maxY, width: local.width, height: local.height)
     }
 
-    private func globalPoint(_ point: NSPoint) -> NSPoint {
-        NSPoint(x: frozen.frame.minX + point.x, y: frozen.frame.maxY - point.y)
+    private func clampedLocalPoint(_ point: NSPoint) -> NSPoint {
+        NSPoint(x: min(max(point.x, 0), bounds.width), y: min(max(point.y, 0), bounds.height))
     }
 
-    private func window(at point: NSPoint) -> FrozenWindow? {
-        windows.first { $0.frame.contains(point) }
+    private func hitTest(at localPoint: NSPoint) -> WindowHitResult {
+        let clamped = clampedLocalPoint(localPoint)
+        let cgPoint = WindowDetection.overlayViewPointToCG(clamped, screenFrame: frozen.frame, mainDisplayHeight: mainDisplayHeight)
+        return WindowDetection.hitTestFiltered(
+            cgPoint: cgPoint,
+            windows: windows,
+            screenFrame: frozen.frame,
+            mainDisplayHeight: mainDisplayHeight,
+            scale: frozen.scale,
+            imageSize: CGSize(width: frozen.cgImage.width, height: frozen.cgImage.height)
+        )
+    }
+
+    private func updateHover(localPoint: NSPoint) {
+        guard !isSelectionLocked else { return }
+        if inlineMode, inlineSelection != nil { return }
+        if mode == "window" {
+            let hit = hitTest(at: localPoint)
+            let next = hit.window != nil ? hit : nil
+            onHoverActivated?()
+            if next != hoveredWindow {
+                hoveredWindow = next
+                needsDisplay = true
+            }
+            return
+        }
+        guard mode == "area", autoDetectWindows, start == nil else { return }
+        let hit = hitTest(at: localPoint)
+        onHoverActivated?()
+        if hit != detectedHit {
+            detectedHit = hit
+            needsDisplay = true
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -473,18 +561,48 @@ final class FrozenOverlayView: NSView {
     }
 
     private func drawArea() {
-        NSColor.black.withAlphaComponent(dragRect == nil ? 0.35 : 0.45).setFill()
-        guard let rect = dragRect, rect.width >= 1, rect.height >= 1 else {
-            NSBezierPath(rect: bounds).fill()
+        if isDraggingArea, let rect = dragRect, rect.width >= 1, rect.height >= 1 {
+            let r = rect.integral.intersection(bounds)
+            let pixels = WindowDetection.overlayViewRectToImagePixels(
+                r,
+                scale: frozen.scale,
+                imageSize: CGSize(width: frozen.cgImage.width, height: frozen.cgImage.height)
+            )
+            drawSelectionChrome(for: r, pixelSize: pixels.size)
             return
         }
-        let r = rect.integral.intersection(bounds)
+        if autoDetectWindows, let hit = detectedHit, hit.viewRect.width >= 1, hit.viewRect.height >= 1 {
+            drawSelectionChrome(for: hit.viewRect, pixelSize: hit.pixelRect.size)
+            return
+        }
+        NSColor.black.withAlphaComponent(0.35).setFill()
+        NSBezierPath(rect: bounds).fill()
+    }
+
+    private func drawSelectionChrome(for rect: NSRect, pixelSize: CGSize) {
+        let r = rect.intersection(bounds)
+        guard !r.isEmpty else { return }
+        NSColor.black.withAlphaComponent(0.45).setFill()
         dim(around: r)
+        let outerRect = strokeBounds(for: r)
         NSColor.white.setStroke()
-        let border = NSBezierPath(rect: r); border.lineWidth = 2; border.stroke()
-        NSColor.black.withAlphaComponent(0.6).setStroke()
-        let inner = NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)); inner.lineWidth = 1; inner.stroke()
-        drawLabel("\(Int((r.width * frozen.scale).rounded())) × \(Int((r.height * frozen.scale).rounded()))", near: r)
+        let border = NSBezierPath(rect: outerRect); border.lineWidth = 2; border.stroke()
+        let innerRect = outerRect.insetBy(dx: 1, dy: 1)
+        if innerRect.width > 0, innerRect.height > 0 {
+            NSColor.black.withAlphaComponent(0.6).setStroke()
+            let inner = NSBezierPath(rect: innerRect); inner.lineWidth = 1; inner.stroke()
+        }
+        drawLabel("\(Int(pixelSize.width.rounded())) × \(Int(pixelSize.height.rounded()))", near: r)
+    }
+
+    private func strokeBounds(for rect: NSRect) -> NSRect {
+        guard rect.width >= 4, rect.height >= 4 else { return rect }
+        let minX = max(1, rect.minX)
+        let minY = max(1, rect.minY)
+        let maxX = min(bounds.width - 1, rect.maxX)
+        let maxY = min(bounds.height - 1, rect.maxY)
+        guard maxX > minX, maxY > minY else { return rect }
+        return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     private func drawInline() {
@@ -534,11 +652,8 @@ final class FrozenOverlayView: NSView {
     private func drawWindows() {
         NSColor.black.withAlphaComponent(0.32).setFill()
         NSBezierPath(rect: bounds).fill()
-        guard let window = hovered else { return }
-        let rect = NSRect(x: window.frame.minX - frozen.frame.minX,
-                          y: frozen.frame.maxY - window.frame.maxY,
-                          width: window.frame.width,
-                          height: window.frame.height).intersection(bounds)
+        guard let hit = hoveredWindow, let window = hit.window else { return }
+        let rect = hit.viewRect.intersection(bounds)
         guard !rect.isEmpty else { return }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: rect).addClip()
@@ -569,7 +684,7 @@ final class FrozenOverlayView: NSView {
 
     private func selectInline(_ rect: NSRect) {
         inlineSelection = rect
-        start = nil;current = nil
+        start = nil;current = nil;isDraggingArea = false;detectedHit = nil;hoveredWindow = nil
         needsDisplay = true
         onInlineSelection?(rect)
     }
@@ -689,63 +804,90 @@ final class FrozenOverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        let point = convert(event.locationInWindow, from: nil)
-        if inlineMode {
-            if inlineSelection != nil {inlineMouseDown(point, event);return}
-            if mode == "window" {
-                if let target = window(at: globalPoint(point)) {selectInline(target.frame)}
-                return
-            }
-            start = point;current = point;needsDisplay = true
+        guard !isSelectionLocked else { return }
+        let point = clampedLocalPoint(convert(event.locationInWindow, from: nil))
+        if inlineMode, inlineSelection != nil {
+            inlineMouseDown(point, event)
             return
         }
         if mode == "window" {
-            if let target = window(at: globalPoint(point)) {onCapture?(target.frame)}
-        } else {
-            start = point;current = point;needsDisplay = true
+            let hit = hitTest(at: point)
+            guard hit.window != nil, hit.globalRect.width >= 1, hit.globalRect.height >= 1 else { return }
+            if inlineMode {selectInline(hit.globalRect)} else {onCapture?(hit.globalRect)}
+            return
         }
+        start = point
+        current = point
+        isDraggingArea = false
+        if autoDetectWindows {
+            detectedHit = hitTest(at: point)
+            onHoverActivated?()
+        }
+        needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if inlineMode {
-            if inlineSelection != nil {inlineMouseDragged(point);return}
-            if mode == "area", start != nil {
-                current = NSPoint(x: min(max(point.x, 0), bounds.width), y: min(max(point.y, 0), bounds.height));needsDisplay = true
-            }
+        guard !isSelectionLocked else { return }
+        let point = clampedLocalPoint(convert(event.locationInWindow, from: nil))
+        if inlineMode, inlineSelection != nil {
+            inlineMouseDragged(point)
             return
         }
-        guard mode == "area", start != nil else { return }
-        current = NSPoint(x: min(max(point.x, 0), bounds.width), y: min(max(point.y, 0), bounds.height))
+        guard mode == "area", let start else { return }
+        current = point
+        if !isDraggingArea, hypot(point.x - start.x, point.y - start.y) >= Self.dragThreshold {
+            isDraggingArea = true
+            detectedHit = nil
+        }
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        if inlineMode {
-            if inlineSelection != nil {inlineMouseUp();return}
-            guard mode == "area", start != nil else { return }
-            let point = convert(event.locationInWindow, from: nil)
-            current = NSPoint(x: min(max(point.x, 0), bounds.width), y: min(max(point.y, 0), bounds.height))
-            if let rect = dragGlobalRect, rect.width >= 3, rect.height >= 3 {selectInline(rect)}
-            else {start = nil;current = nil;needsDisplay = true}
+        guard !isSelectionLocked else { return }
+        if inlineMode, inlineSelection != nil {
+            inlineMouseUp()
             return
         }
-        guard mode == "area" else { return }
-        if start != nil {
-            let point = convert(event.locationInWindow, from: nil)
-            current = NSPoint(x: min(max(point.x, 0), bounds.width), y: min(max(point.y, 0), bounds.height))
+        guard mode == "area", let start else { return }
+        let point = clampedLocalPoint(convert(event.locationInWindow, from: nil))
+        current = point
+        let wasClick = !isDraggingArea && hypot(point.x - start.x, point.y - start.y) < Self.dragThreshold
+        if wasClick {
+            let hit = autoDetectWindows ? (detectedHit ?? hitTest(at: point)) : nil
+            self.start = nil; self.current = nil; self.isDraggingArea = false
+            if let rect = hit?.globalRect, rect.width >= 1, rect.height >= 1 {
+                if inlineMode {selectInline(rect)} else {onCapture?(rect)}
+            } else {
+                needsDisplay = true
+            }
+            return
         }
-        guard let rect = dragGlobalRect, rect.width >= 3, rect.height >= 3 else {
-            start = nil;current = nil;needsDisplay = true;return
+        let rect = dragGlobalRect
+        self.start = nil; self.current = nil; self.isDraggingArea = false
+        if let rect, rect.width >= Self.dragThreshold, rect.height >= Self.dragThreshold {
+            if inlineMode {selectInline(rect)} else {onCapture?(rect)}
+            return
         }
-        onCapture?(rect)
+        if autoDetectWindows {
+            detectedHit = hitTest(at: point)
+            onHoverActivated?()
+        }
+        needsDisplay = true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(localPoint: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard mode == "window" else { return }
+        updateHover(localPoint: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard !isSelectionLocked else { return }
         if inlineMode, inlineSelection != nil { return }
-        let target = window(at: globalPoint(convert(event.locationInWindow, from: nil)))
-        if target?.id != hovered?.id {hovered = target;needsDisplay = true}
+        guard start == nil else { return }
+        clearHover()
     }
 
     override func rightMouseDown(with event: NSEvent) {
