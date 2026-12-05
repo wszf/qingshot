@@ -43,7 +43,7 @@ enum FrozenCapture {
     static func take() async throws -> Snapshot {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let ownWindowIDs = Set(NSApp.windows.compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil })
+        let ownWindowIDs = Set(NSApp.windows.compactMap { CGWindowID(exactly: $0.windowNumber) })
         let excluded = content.applications.filter { $0.processID == ownPID }
         var screens: [CGDirectDisplayID: NSScreen] = [:]
         for screen in NSScreen.screens { if let id = screen.displayID { screens[id] = screen } }
