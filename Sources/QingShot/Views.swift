@@ -6,6 +6,7 @@ let accent = Theme.accent
 struct ContentView: View {
     @ObservedObject var languageStore = LanguageStore.shared
     @ObservedObject var shortcuts = ShortcutStore.shared
+    @ObservedObject var prefs = PreferencesStore.shared
     @ObservedObject var model: ShotModel
 
     var body: some View {
@@ -56,6 +57,15 @@ struct ContentView: View {
                 state: model.ocrSheetState,
                 resultData: model.ocrResult,
                 notice: model.ocrSheetNotice,
+                selectedLanguage: prefs.ocrLanguage,
+                onLanguageChange: { lang in
+                    prefs.ocrLanguage = lang
+                    if let src = model.ocrSourceImage {
+                        model.recognize(image: src, language: lang, showSheet: true)
+                    } else {
+                        model.recognize(language: lang, showSheet: true)
+                    }
+                },
                 onReRecognize: {
                     if let src = model.ocrSourceImage {
                         model.recognize(image: src, showSheet: true)
@@ -138,10 +148,19 @@ struct ContentView: View {
             .padding(.horizontal, 10)
             .padding(.top, 12)
 
-            HStack {
+            HStack(spacing: 6) {
                 Text(L("最近截图")).font(.system(size: 11, weight: .semibold))
                 Spacer()
-                Text("\(model.history.count) / 30").font(Theme.Typography.mono(10, weight: .medium))
+                if !model.history.isEmpty {
+                    Button {
+                        model.clearRecent(confirm: true)
+                    } label: {
+                        Text(L("清空")).font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("清空最近截图"))
+                }
+                Text("\(model.history.count) / \(model.recentStore.maxCount)").font(Theme.Typography.mono(10, weight: .medium))
             }
             .foregroundStyle(Theme.textTertiary)
             .padding(.horizontal, 18)
@@ -152,23 +171,35 @@ struct ContentView: View {
                 LazyVStack(spacing: 6) {
                     ForEach(model.history) { item in
                         Button {
-                            model.load(item.image, name: L("历史截图"), save: false)
+                            model.openRecent(item)
                         } label: {
                             HStack(spacing: 10) {
-                                Image(nsImage: item.image)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 52, height: 38)
-                                    .background(Theme.thumb)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.date, format: .dateTime.hour().minute())
-                                        .font(.system(size: 12, weight: .medium))
+                                Group {
+                                    if let thumb = model.recentStore.thumbnail(for: item) {
+                                        Image(nsImage: thumb)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Color.gray.opacity(0.15)
+                                    }
+                                }
+                                .frame(width: 50, height: 36)
+                                .background(Theme.thumb)
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+                                VStack(alignment: .leading, spacing: 2.5) {
+                                    Text(item.name)
+                                        .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(Theme.textPrimary)
-                                    Text("\(Int(item.image.pixelSize.width)) × \(Int(item.image.pixelSize.height))")
-                                        .font(Theme.Typography.mono(9.5, weight: .medium))
-                                        .foregroundStyle(Theme.textTertiary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 4) {
+                                        Text(item.date, format: .dateTime.hour().minute())
+                                        Text("·")
+                                        Text(verbatim: "\(item.pixelWidth) × \(item.pixelHeight)")
+                                    }
+                                    .font(Theme.Typography.mono(9, weight: .medium))
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -179,6 +210,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            Button(L("复制图片")) { _ = model.copyRecent(item) }
                             Button(L("从历史记录删除"), role: .destructive) { model.deleteHistory(item) }
                         }
                     }

@@ -219,7 +219,7 @@ private final class PinHostContainerView: NSView {
     }
 }
 
-private struct PinCardView: View {
+struct PinCardView: View {
     @ObservedObject var languageStore = LanguageStore.shared
     let image: NSImage
     @ObservedObject var state: PinWindowState

@@ -7,6 +7,8 @@ struct OCRResultView: View {
     let state: PanelOCRState
     let resultData: OCRResultData?
     let notice: String?
+    var selectedLanguage: OCRLanguage = .auto
+    var onLanguageChange: ((OCRLanguage) -> Void)? = nil
     let onReRecognize: () -> Void
     let onCopyAll: () -> Void
     let onClose: () -> Void
@@ -107,7 +109,35 @@ struct OCRResultView: View {
                 .font(Theme.Typography.panelHeading)
                 .foregroundStyle(Theme.textPrimary)
 
-            Spacer()
+            Spacer(minLength: 8)
+
+            // Centered OCR Language Segmented Control (Stage 2)
+            HStack(spacing: 2) {
+                ForEach(OCRLanguage.allCases) { lang in
+                    let isSelected = selectedLanguage == lang
+                    Button {
+                        guard lang != selectedLanguage else { return }
+                        onLanguageChange?(lang)
+                    } label: {
+                        Text(lang.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(isSelected ? Theme.card : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .shadow(color: isSelected ? Color.black.opacity(0.10) : .clear, radius: 1.5, y: 0.5)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state == .running)
+                }
+            }
+            .padding(2.5)
+            .background(Theme.control)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+
+            Spacer(minLength: 8)
 
             HStack(spacing: 6) {
                 Circle()
@@ -126,7 +156,7 @@ struct OCRResultView: View {
             ToolbarIconButton(icon: "xmark", tooltip: L("关闭"), size: 28, iconSize: 12.5, action: onClose)
         }
         .padding(.horizontal, 16)
-        .frame(height: 48)
+        .frame(height: 50)
         .background(Theme.panel)
     }
 

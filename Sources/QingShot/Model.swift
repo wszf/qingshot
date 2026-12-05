@@ -1,10 +1,10 @@
 import AppKit
+import Combine
 import SwiftUI
 import Vision
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
-struct HistoryItem: Identifiable { let id: URL; let image: NSImage; let date: Date }
 struct EditState { let image: NSImage; let marks: [Mark] }
 struct InlineBackup { let image:NSImage?; let marks:[Mark]; let name:String; let status:String; let undo:[EditState]; let redo:[EditState] }
 struct OCRBlock: Identifiable, Equatable {
@@ -28,7 +28,7 @@ struct OCRResultData {
     @Published var lineWidth: Double = 5
     @Published var backdrop: Backdrop = .none
     @Published var padding: Double = 64
-    @Published var history: [HistoryItem] = []
+    @Published var history: [RecentItem] = []
     @Published var status = L("准备好，捕捉一个好想法。")
     @Published var busy = false
     @Published var recording = false
@@ -51,31 +51,55 @@ struct OCRResultData {
     var captureSession: FrozenCaptureSession?
     var inlineBackup: InlineBackup?
     var recorder: ScreenRecorder?
-    var historyURL: URL {
-        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("QingShot/History",isDirectory:true)
+    let recentStore: RecentCaptureStore
+    private var recentSink: AnyCancellable?
+
+    init(recentStore: RecentCaptureStore? = nil) {
+        let store = recentStore ?? RecentCaptureStore()
+        self.recentStore = store
+        self.history = store.items
+        self.recentSink = store.$items.receive(on: RunLoop.main).sink { [weak self] items in
+            self?.history = items
+        }
     }
-    init() { loadHistory() }
     func loadHistory() {
-        do {
-            try FileManager.default.createDirectory(at:historyURL,withIntermediateDirectories:true)
-            let urls = try FileManager.default.contentsOfDirectory(at:historyURL,includingPropertiesForKeys:[.creationDateKey]).filter {$0.pathExtension == "png"}.sorted {$0.lastPathComponent > $1.lastPathComponent}
-            history = urls.prefix(30).compactMap { url in guard let img = NSImage(contentsOf:url) else {return nil}; return HistoryItem(id:url,image:img,date:(try? url.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? Date()) }
-        } catch { status = L("无法读取历史记录：{0}" ,"\(error.localizedDescription)") }
+        recentStore.load()
+        history = recentStore.items
     }
-    func remember(_ img:NSImage) {
-        let stamp = ISO8601DateFormatter().string(from:Date()).replacingOccurrences(of:":",with:"-")
-        let url = historyURL.appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(6)).png")
-        do {
-            guard let data = img.png else { throw CocoaError(.fileWriteUnknown) }; try data.write(to:url,options:.atomic)
-            let urls = try FileManager.default.contentsOfDirectory(at:historyURL,includingPropertiesForKeys:nil).filter {$0.pathExtension == "png"}.sorted {$0.lastPathComponent > $1.lastPathComponent}
-            for old in urls.dropFirst(30) { try FileManager.default.removeItem(at:old) }
-            loadHistory()
-        } catch { status = L("图片已打开，但保存历史失败：{0}" ,"\(error.localizedDescription)") }
+    func remember(_ img: NSImage, name: String? = nil) {
+        _ = recentStore.add(image: img, name: name ?? self.name)
+    }
+    func openRecent(_ item: RecentItem) {
+        guard let img = item.loadFullImage() else {
+            status = L("无法读取历史记录：{0}", item.name)
+            return
+        }
+        load(img, name: item.name, save: false)
+        showWindow()
+    }
+    func copyRecent(_ item: RecentItem) -> Bool {
+        let ok = recentStore.copyToPasteboard(item)
+        if ok { status = L("已复制图片，可粘贴到其他应用") }
+        return ok
+    }
+    func clearRecent(confirm: Bool = true) {
+        guard !history.isEmpty else { return }
+        if confirm {
+            let a = NSAlert()
+            a.alertStyle = .warning
+            a.messageText = L("清空最近截图？")
+            a.informativeText = L("将永久删除本机保存的 {0} 条最近截图记录，无法恢复。", "\(history.count)")
+            a.addButton(withTitle: L("清空"))
+            a.addButton(withTitle: L("取消"))
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        recentStore.clearAll()
+        status = L("已清空最近截图")
     }
     func load(_ img:NSImage, name:String, save:Bool = true) {
         image = img; marks = []; undoStack = []; redoStack = []; backdrop = .none; self.name = name; revision += 1
         status = L("拖动进行标注 · ⌘Z 撤销 · ⌘C 复制 · ⌘S 保存")
-        if save { remember(img) }
+        if save { remember(img, name: name) }
     }
     func demo() { load(Renderer.demo(),name:L("欢迎使用轻截图"),save:false) }
     func checkpoint() { guard let image else {return}; undoStack.append(EditState(image:image,marks:marks)); if undoStack.count > 40 {undoStack.removeFirst()}; redoStack = []; revision += 1 }
@@ -116,6 +140,15 @@ struct OCRResultData {
                     let frame = snapshot.frames.first {$0.frame.contains(mouse)} ?? snapshot.frames.first
                     CaptureDebug.finish(selection:frame?.frame,output:frame?.image)
                     self.presentCapture(frame?.image, mode:mode, wasVisible:wasVisible)
+                    return
+                }
+                if mode == "ocr" {
+                    let session = FrozenCaptureSession(snapshot: snapshot, mode: "area") { [weak self] image in
+                        self?.presentCapture(image, mode: "ocr", wasVisible: wasVisible)
+                    }
+                    self.captureSession = session
+                    self.status = L("拖动选择区域或单击窗口以提取文字 · Esc 取消")
+                    session.start()
                     return
                 }
                 if mode != "full", PostCaptureMode.stored() == .inline {
@@ -170,7 +203,12 @@ struct OCRResultData {
         busy = false; captureSession = nil
         pins.forEach {$0.orderFrontRegardless()}
         if let image {
-            load(image,name:mode == "window" ? L("窗口截图") : mode == "full" ? L("全屏截图") : L("区域截图")); showQuickPanel()
+            let title = mode == "window" ? L("窗口截图") : mode == "full" ? L("全屏截图") : mode == "ocr" ? L("文字识别截图") : L("区域截图")
+            load(image, name: title)
+            showQuickPanel()
+            if mode == "ocr" {
+                postCapture.extractText()
+            }
         } else {
             status = failed ? L("截图失败，请检查屏幕录制权限") : L("已取消截图")
             if wasVisible {showWindow()}
@@ -202,20 +240,21 @@ struct OCRResultData {
         status = L("图片已置顶，可拖动或缩放")
     }
 
-    func recognize(showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
+    func recognize(language: OCRLanguage? = nil, showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
         guard let img = image else {
             completion?("", NSError(domain: "QingShot", code: 1, userInfo: [NSLocalizedDescriptionKey: L("文字识别失败")]))
             return
         }
         let rendered = Renderer.render(img, marks: marks)
-        recognize(image: rendered, showSheet: showSheet, completion: completion)
+        recognize(image: rendered, language: language, showSheet: showSheet, completion: completion)
     }
 
-    func recognize(image sourceImage: NSImage, showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
+    func recognize(image sourceImage: NSImage, language: OCRLanguage? = nil, showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
         guard !busy, let cg = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             completion?("", NSError(domain: "QingShot", code: 1, userInfo: [NSLocalizedDescriptionKey: L("文字识别失败")]))
             return
         }
+        let effectiveLanguage = language ?? PreferencesStore.shared.ocrLanguage
         busy = true
         ocrSourceImage = sourceImage
         status = L("正在本机识别文字…")
@@ -226,10 +265,11 @@ struct OCRResultData {
             showOCR = true
         }
         let startedAt = CFAbsoluteTimeGetCurrent()
+        let recognitionLanguages = effectiveLanguage.recognitionLanguages
         DispatchQueue.global(qos: .userInitiated).async {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
-            req.recognitionLanguages = ["zh-Hans", "en-US"]
+            req.recognitionLanguages = recognitionLanguages
             req.usesLanguageCorrection = true
             do {
                 try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
@@ -300,7 +340,7 @@ struct OCRResultData {
         guard images.count == urls.count,let result = Renderer.stitch(images,overlap:overlap) else {self.alert(L("无法拼接"),L("图片无法读取，或结果超过 1 亿像素 / 32000 像素高度。请减少图片数量。"));return}
         load(result,name:L("拼接长图")); status = L("已按文件名顺序拼接 {0} 张图片" ,"\(images.count)")
     }
-    func deleteHistory(_ item:HistoryItem) { do {try FileManager.default.removeItem(at:item.id); loadHistory()} catch {alert(L("删除失败"),error.localizedDescription)} }
+    func deleteHistory(_ item: RecentItem) { recentStore.delete(item) }
     func startRecording() {
         guard !recording,!busy,!recordStarting else {return}
         guard ensureScreenCaptureAccess() else {return}

@@ -176,13 +176,14 @@ final class PostCapturePanel: NSPanel {
         if ocrState != .idle { dismissOCR() } else { close() }
     }
 
-    func extractText() {
+    func extractText(language: OCRLanguage? = nil) {
         guard model.image != nil, !model.busy, ocrState != .running else { return }
+        if let language { PreferencesStore.shared.ocrLanguage = language }
         ocrRequest += 1
         let request = ocrRequest
         ocrState = .running
         ocrNotice = nil
-        model.recognize(showSheet: false) { [weak self] text, error in
+        model.recognize(language: language ?? PreferencesStore.shared.ocrLanguage, showSheet: false) { [weak self] text, error in
             guard let self, self.ocrRequest == request else { return }
             if let error {
                 self.ocrState = .error(error.localizedDescription)
@@ -229,6 +230,7 @@ final class PostCapturePanel: NSPanel {
 
 struct PostCaptureEditorView: View {
     @ObservedObject var languageStore = LanguageStore.shared
+    @ObservedObject var prefs = PreferencesStore.shared
     @ObservedObject var model: ShotModel
     @ObservedObject var controller: PostCaptureController
     let close: () -> Void
@@ -260,6 +262,8 @@ struct PostCaptureEditorView: View {
                         state: controller.ocrState,
                         resultData: model.ocrResult,
                         notice: controller.ocrNotice,
+                        selectedLanguage: prefs.ocrLanguage,
+                        onLanguageChange: { lang in controller.extractText(language: lang) },
                         onReRecognize: { controller.extractText() },
                         onCopyAll: { controller.copyOCR() },
                         onClose: { controller.dismissOCR() }
@@ -507,7 +511,7 @@ struct InlineToolbarView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 820 {
+            if geometry.size.width >= 868 {
                 singleRow
             } else {
                 twoRows
@@ -545,15 +549,15 @@ struct InlineToolbarView: View {
     var singleRow: some View {
         HStack(spacing: 0) {
             AnnotationToolGroup(model: model, buttonSize: 30)
-            ToolbarDivider()
+            ToolbarDivider(horizontalPadding: 5)
             AnnotationColorControls(model: model, height: 30)
-            ToolbarDivider()
+            ToolbarDivider(horizontalPadding: 5)
             AnnotationWidthControls(model: model, buttonWidth: 26, buttonHeight: 30)
-            ToolbarDivider()
+            ToolbarDivider(horizontalPadding: 5)
             AnnotationUndoGroup(model: model, buttonSize: 30)
-            ToolbarDivider()
+            ToolbarDivider(horizontalPadding: 5)
             actionGroup
-            ToolbarDivider()
+            ToolbarDivider(horizontalPadding: 5)
             Spacer(minLength: 2)
             endGroup
         }

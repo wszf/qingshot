@@ -1,7 +1,7 @@
 import AppKit
 import Vision
 
-enum SelfTest {
+@MainActor enum SelfTest {
     static func run() {
         var failures = 0
         func check(_ condition:Bool,_ label:String) {print("\(condition ? "PASS" : "FAIL") \(label)");if !condition {failures += 1}}
@@ -257,6 +257,35 @@ enum SelfTest {
         check(resolvedSpan?.usedIndependentWindow == true && resolvedSpan?.image.pixelSize == CGSize(width:800,height:1200) && isGreen(resolvedSpan?.image,400,600),"Spanning independent window clips cleanly to active display portion")
         let joined = Renderer.stitch([demo,demo],overlap:60)!
         check(joined.pixelSize == CGSize(width:1200,height:1460),"Vertical stitch and overlap")
+        // Stage 2: OCR language persistence, preference reset, and RecentCaptureStore limits
+        let ocrSuite = "qingshot.stage2.self-test"
+        let stage2Defaults = UserDefaults(suiteName:ocrSuite)!
+        stage2Defaults.removePersistentDomain(forName:ocrSuite)
+        check(OCRLanguage.stored(in:stage2Defaults) == .auto,"OCR language defaults to auto")
+        OCRLanguage.save(.japanese,in:stage2Defaults)
+        check(OCRLanguage.stored(in:stage2Defaults) == .japanese && OCRLanguage.japanese.recognitionLanguages.first == "ja-JP","OCR language persists and maps Vision language codes")
+        stage2Defaults.set(AppAppearance.dark.rawValue,forKey:AppAppearance.defaultsKey)
+        PostCaptureMode.save(.inline,in:stage2Defaults)
+        WindowDetection.setEnabled(false,in:stage2Defaults)
+        PreferencesStore.resetStoredPreferences(in:stage2Defaults)
+        check(AppAppearance.stored(in:stage2Defaults) == .system && PostCaptureMode.stored(in:stage2Defaults) == .editor && WindowDetection.isEnabled(in:stage2Defaults) == true && OCRLanguage.stored(in:stage2Defaults) == .auto,"Reset stored preferences restores all defaults")
+        stage2Defaults.removePersistentDomain(forName:ocrSuite)
+        let recentDir = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-recent-test-\(UUID().uuidString)",isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:recentDir) }
+        let tiny1 = Renderer.bitmap(size:CGSize(width:80,height:60)) { NSColor.red.setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:80,height:60)).fill() }
+        let tiny2 = Renderer.bitmap(size:CGSize(width:100,height:80)) { NSColor.blue.setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:100,height:80)).fill() }
+        let tiny3 = Renderer.bitmap(size:CGSize(width:120,height:90)) { NSColor.green.setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:120,height:90)).fill() }
+        let recentStore = RecentCaptureStore(baseURL:recentDir,maxCount:2,maxTotalBytes:10_000_000)
+        let r1 = recentStore.add(image:tiny1,name:"one")
+        let r2 = recentStore.add(image:tiny2,name:"two")
+        let r3 = recentStore.add(image:tiny3,name:"three")
+        check(recentStore.items.count == 2 && recentStore.items.first?.id == r3?.id && recentStore.items.last?.id == r2?.id,"RecentCaptureStore keeps newest items up to maxCount")
+        check(r1 != nil && !FileManager.default.fileExists(atPath:r1!.imageURL.path),"RecentCaptureStore evicts oldest image file from disk")
+        check(r3 != nil && FileManager.default.fileExists(atPath:r3!.thumbURL.path) && r3!.pixelWidth == 120 && r3!.pixelHeight == 90,"RecentCaptureStore writes thumbnail and pixel metadata")
+        let reloadedRecent = RecentCaptureStore(baseURL:recentDir,maxCount:2,maxTotalBytes:10_000_000)
+        check(reloadedRecent.items.count == 2 && reloadedRecent.items.first?.name == "three","RecentCaptureStore reloads index from disk")
+        reloadedRecent.clearAll()
+        check(reloadedRecent.items.isEmpty && !FileManager.default.fileExists(atPath:r3!.imageURL.path),"RecentCaptureStore clearAll removes all items and files")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

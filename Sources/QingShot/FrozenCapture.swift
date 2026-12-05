@@ -380,12 +380,12 @@ enum FrozenCapture {
     }
 
     private func toolbarSize(for selection: NSRect, screen: NSScreen?) -> CGSize {
-        let maxW = max(320, (screen?.frame.width ?? 860) - 16)
-        let singleRow = selection.width >= 820 && maxW >= 820
+        let maxW = max(320, (screen?.frame.width ?? 900) - 16)
+        let singleRow = selection.width >= 820 && maxW >= 884
         if singleRow {
-            return CGSize(width: min(856, maxW), height: 42)
+            return CGSize(width: min(884, maxW), height: 42)
         }
-        return CGSize(width: min(500, maxW), height: 78)
+        return CGSize(width: min(504, maxW), height: 78)
     }
 
     private func showToolbar(selection: NSRect) {

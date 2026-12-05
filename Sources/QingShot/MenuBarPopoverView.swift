@@ -24,6 +24,9 @@ final class MenuBarPopoverPanel: NSPanel {
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
         onOpenMain: @escaping () -> Void,
+        onOpenRecent: @escaping (RecentItem) -> Void,
+        onCopyRecent: @escaping (RecentItem) -> Bool,
+        onClearRecent: @escaping () -> Void,
         onStopRecord: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
@@ -39,6 +42,9 @@ final class MenuBarPopoverPanel: NSPanel {
             shortcuts: shortcuts,
             onCapture: onCapture,
             onOpenMain: onOpenMain,
+            onOpenRecent: onOpenRecent,
+            onCopyRecent: onCopyRecent,
+            onClearRecent: onClearRecent,
             onStopRecord: onStopRecord,
             onCheckUpdates: onCheckUpdates,
             onOpenSettings: onOpenSettings,
@@ -52,6 +58,9 @@ final class MenuBarPopoverPanel: NSPanel {
         shortcuts: ShortcutStore,
         onCapture: @escaping (String) -> Void,
         onOpenMain: @escaping () -> Void,
+        onOpenRecent: @escaping (RecentItem) -> Void,
+        onCopyRecent: @escaping (RecentItem) -> Bool,
+        onClearRecent: @escaping () -> Void,
         onStopRecord: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
@@ -70,6 +79,15 @@ final class MenuBarPopoverPanel: NSPanel {
             onOpenMain: { [weak self] in
                 self?.close()
                 onOpenMain()
+            },
+            onOpenRecent: { [weak self] item in
+                self?.close()
+                onOpenRecent(item)
+            },
+            onCopyRecent: onCopyRecent,
+            onClearRecent: { [weak self] in
+                self?.close()
+                onClearRecent()
             },
             onStopRecord: { [weak self] in
                 self?.close()
@@ -91,7 +109,7 @@ final class MenuBarPopoverPanel: NSPanel {
 
         let host = NSHostingView(rootView: rootView)
         let fitting = host.fittingSize
-        let size = NSSize(width: 276, height: max(220, fitting.height))
+        let size = NSSize(width: 282, height: max(260, fitting.height))
         host.frame = NSRect(origin: .zero, size: size)
 
         let panel = MenuBarPopoverPanel(
@@ -168,10 +186,15 @@ struct MenuBarPopoverView: View {
 
     let onCapture: (String) -> Void
     let onOpenMain: () -> Void
+    let onOpenRecent: (RecentItem) -> Void
+    let onCopyRecent: (RecentItem) -> Bool
+    let onClearRecent: () -> Void
     let onStopRecord: () -> Void
     let onCheckUpdates: () -> Void
     let onOpenSettings: () -> Void
     let onQuit: () -> Void
+
+    @State private var copiedItemID: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -248,15 +271,12 @@ struct MenuBarPopoverView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .padding(.horizontal, 14)
-            .padding(.top, 12)
+            .padding(.top, 11)
             .padding(.bottom, 10)
 
-            Rectangle()
-                .fill(Theme.borderHairline)
-                .frame(height: 0.5)
-                .padding(.horizontal, 12)
+            dividerLine
 
-            // Action Rows (Stage 1 existing features only)
+            // Action Rows (Stage 2: Capture & OCR + Open Main Editor)
             VStack(spacing: 2) {
                 if model.recording {
                     PopoverActionRow(
@@ -270,6 +290,14 @@ struct MenuBarPopoverView: View {
                     }
                 }
                 PopoverActionRow(
+                    icon: "text.viewfinder",
+                    title: L("截图并提取文字 (OCR)"),
+                    trailing: nil,
+                    isDisabled: model.busy || model.recording || model.recordStarting
+                ) {
+                    onCapture("ocr")
+                }
+                PopoverActionRow(
                     icon: "macwindow",
                     title: L("打开主编辑器"),
                     trailing: nil
@@ -280,10 +308,61 @@ struct MenuBarPopoverView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
 
-            Rectangle()
-                .fill(Theme.borderHairline)
-                .frame(height: 0.5)
-                .padding(.horizontal, 12)
+            dividerLine
+
+            // Recent Captures Section (Stage 2)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(L("最近截图"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    if !model.history.isEmpty {
+                        Button(action: onClearRecent) {
+                            Text(L("清空"))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("清空最近截图"))
+                    }
+                    Text("\(model.history.count) / \(model.recentStore.maxCount)")
+                        .font(Theme.Typography.mono(10.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .padding(.horizontal, 6)
+
+                if model.history.isEmpty {
+                    Text(L("暂无最近截图"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 5) {
+                        ForEach(Array(model.history.prefix(3))) { item in
+                            PopoverRecentRow(
+                                item: item,
+                                thumbnail: model.recentStore.thumbnail(for: item),
+                                isCopied: copiedItemID == item.id,
+                                onOpen: { onOpenRecent(item) },
+                                onCopy: {
+                                    if onCopyRecent(item) {
+                                        copiedItemID = item.id
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                                            if copiedItemID == item.id { copiedItemID = nil }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+
+            dividerLine
 
             // System Rows
             VStack(spacing: 2) {
@@ -313,9 +392,16 @@ struct MenuBarPopoverView: View {
             .padding(.top, 6)
             .padding(.bottom, 8)
         }
-        .frame(width: 276)
+        .frame(width: 282)
         .floatingGlassChrome(cornerRadius: Theme.Radius.popover, material: .popover, fallback: Theme.panel)
         .environment(\.locale, Locale(identifier: Localization.languageCode()))
+    }
+
+    private var dividerLine: some View {
+        Rectangle()
+            .fill(Theme.borderHairline)
+            .frame(height: 0.5)
+            .padding(.horizontal, 12)
     }
 
     private func modeSegment(title: String, mode: PostCaptureMode) -> some View {
@@ -335,6 +421,82 @@ struct MenuBarPopoverView: View {
                 .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct PopoverRecentRow: View {
+    let item: RecentItem
+    let thumbnail: NSImage?
+    let isCopied: Bool
+    let onOpen: () -> Void
+    let onCopy: () -> Void
+    @State private var hovering = false
+    @State private var hoveringCopy = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Button(action: onOpen) {
+                HStack(spacing: 9) {
+                    Group {
+                        if let thumbnail {
+                            Image(nsImage: thumbnail)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Color.gray.opacity(0.15)
+                        }
+                    }
+                    .frame(width: 42, height: 29)
+                    .background(Theme.thumb)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+                    )
+
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text(item.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        HStack(spacing: 4) {
+                            Text(item.date, format: .dateTime.hour().minute())
+                            Text("·")
+                            Text(verbatim: "\(item.pixelWidth) × \(item.pixelHeight)")
+                        }
+                        .font(Theme.Typography.mono(9.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onCopy) {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11.5, weight: isCopied ? .bold : .medium))
+                    .foregroundStyle(isCopied ? Theme.accent : (hoveringCopy ? Theme.textPrimary : Theme.textSecondary))
+                    .frame(width: 26, height: 26)
+                    .background(isCopied ? Theme.accentTint : (hoveringCopy ? Theme.controlHover : Theme.control))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(L("复制图片"))
+            .onHover { hoveringCopy = $0 }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .background(hovering ? Theme.controlHover : Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+        )
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.10), value: hovering)
     }
 }
 
@@ -396,6 +558,7 @@ private struct PopoverActionRow: View {
     let trailing: String?
     var iconColor: Color = Theme.textSecondary
     var trailingColor: Color = Theme.textTertiary
+    var isDisabled: Bool = false
     let action: () -> Void
     @State private var hovering = false
 
@@ -404,7 +567,7 @@ private struct PopoverActionRow: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(hovering ? Theme.accent : iconColor)
+                    .foregroundStyle(hovering && !isDisabled ? Theme.accent : iconColor)
                     .frame(width: 18)
                 Text(title)
                     .font(.system(size: 12.5, weight: .regular))
@@ -418,10 +581,12 @@ private struct PopoverActionRow: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
-            .background(hovering ? Theme.control : Color.clear)
+            .background(hovering && !isDisabled ? Theme.control : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+            .opacity(isDisabled ? 0.45 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.10), value: hovering)
     }

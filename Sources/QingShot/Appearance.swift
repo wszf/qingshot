@@ -43,18 +43,77 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     func apply() { NSApp.appearance = selection.appearance }
 }
 
+enum OCRLanguage: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case english = "en"
+    case japanese = "ja"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: return L("自动（中 / 英）")
+        case .english: return L("仅英文")
+        case .japanese: return L("日文")
+        }
+    }
+    var recognitionLanguages: [String] {
+        switch self {
+        case .auto: return ["zh-Hans", "zh-Hant", "en-US"]
+        case .english: return ["en-US"]
+        case .japanese: return ["ja-JP", "en-US"]
+        }
+    }
+    static let defaultsKey = "ocrLanguage.v1"
+    static func stored(in defaults: UserDefaults = .standard) -> OCRLanguage {
+        OCRLanguage(rawValue: defaults.string(forKey: defaultsKey) ?? "") ?? .auto
+    }
+    static func save(_ language: OCRLanguage, in defaults: UserDefaults = .standard) {
+        defaults.set(language.rawValue, forKey: defaultsKey)
+    }
+}
+
 @MainActor final class PreferencesStore: ObservableObject {
     static let shared = PreferencesStore()
+    private let defaults: UserDefaults
     @Published var postCaptureMode: PostCaptureMode {
-        didSet { PostCaptureMode.save(postCaptureMode) }
+        didSet { PostCaptureMode.save(postCaptureMode, in: defaults) }
     }
     @Published var autoDetectWindows: Bool {
-        didSet { WindowDetection.setEnabled(autoDetectWindows) }
+        didSet { WindowDetection.setEnabled(autoDetectWindows, in: defaults) }
+    }
+    @Published var ocrLanguage: OCRLanguage {
+        didSet { OCRLanguage.save(ocrLanguage, in: defaults) }
     }
 
-    private init() {
-        self.postCaptureMode = PostCaptureMode.stored()
-        self.autoDetectWindows = WindowDetection.isEnabled()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.postCaptureMode = PostCaptureMode.stored(in: defaults)
+        self.autoDetectWindows = WindowDetection.isEnabled(in: defaults)
+        self.ocrLanguage = OCRLanguage.stored(in: defaults)
+    }
+
+    static func resetStoredPreferences(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: AppAppearance.defaultsKey)
+        defaults.removeObject(forKey: "appLanguage")
+        defaults.removeObject(forKey: PostCaptureMode.defaultsKey)
+        defaults.removeObject(forKey: WindowDetection.defaultsKey)
+        defaults.removeObject(forKey: OCRLanguage.defaultsKey)
+    }
+
+    @discardableResult
+    func resetAllToDefaults(
+        shortcuts: ShortcutStore,
+        appearance: AppearanceStore,
+        language: LanguageStore,
+        updates: UpdateManager
+    ) -> Bool {
+        appearance.selection = .system
+        language.selection = .system
+        postCaptureMode = .editor
+        autoDetectWindows = true
+        ocrLanguage = .auto
+        updates.setAutomaticChecks(true)
+        return shortcuts.restoreDefaults()
     }
 }
 

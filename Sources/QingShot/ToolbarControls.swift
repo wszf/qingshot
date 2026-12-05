@@ -58,6 +58,33 @@ struct ToolbarIconButton: View {
     }
 }
 
+struct GeometricTextGlyph: View {
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            var path = Path()
+            // Top bar with subtle serifs
+            path.move(to: CGPoint(x: w * 0.16, y: h * 0.24))
+            path.addLine(to: CGPoint(x: w * 0.16, y: h * 0.15))
+            path.addLine(to: CGPoint(x: w * 0.84, y: h * 0.15))
+            path.addLine(to: CGPoint(x: w * 0.84, y: h * 0.24))
+            // Vertical stem
+            path.move(to: CGPoint(x: w * 0.50, y: h * 0.15))
+            path.addLine(to: CGPoint(x: w * 0.50, y: h * 0.85))
+            // Base serif
+            path.move(to: CGPoint(x: w * 0.34, y: h * 0.85))
+            path.addLine(to: CGPoint(x: w * 0.66, y: h * 0.85))
+            context.stroke(
+                path,
+                with: .foreground,
+                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: 15, height: 15)
+    }
+}
+
 struct AnnotationToolGroup: View {
     @ObservedObject var model: ShotModel
     var buttonSize: CGFloat = 30
@@ -65,18 +92,57 @@ struct AnnotationToolGroup: View {
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(MarkTool.allCases.enumerated()), id: \.element.id) { index, tool in
-                ToolbarIconButton(
-                    icon: tool.icon,
-                    tooltip: "\(tool.label) (\(index + 1))",
-                    isActive: model.tool == tool,
-                    size: buttonSize,
-                    iconSize: tool == .text ? 14 : 14.5
-                ) {
-                    model.tool = tool
+                if tool == .text {
+                    CustomToolButton(
+                        tooltip: "\(tool.label) (\(index + 1))",
+                        isActive: model.tool == tool,
+                        size: buttonSize
+                    ) {
+                        model.tool = tool
+                    } content: {
+                        GeometricTextGlyph()
+                    }
+                } else {
+                    ToolbarIconButton(
+                        icon: tool.icon,
+                        tooltip: "\(tool.label) (\(index + 1))",
+                        isActive: model.tool == tool,
+                        size: buttonSize,
+                        iconSize: 14.5
+                    ) {
+                        model.tool = tool
+                    }
                 }
             }
         }
         .fixedSize()
+    }
+}
+
+private struct CustomToolButton<Glyph: View>: View {
+    let tooltip: String
+    var isActive: Bool
+    var size: CGFloat = 30
+    let action: () -> Void
+    @ViewBuilder let content: () -> Glyph
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content()
+                .frame(width: size, height: size)
+                .foregroundStyle(isActive ? Theme.accent : (hovering ? Theme.textPrimary : Theme.textSecondary))
+                .background(isActive ? Theme.accentTint : (hovering ? Theme.control : Color.clear))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .strokeBorder(isActive ? Theme.accentRing : Color.clear, lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 

@@ -10,6 +10,11 @@ import Sparkle
         if CommandLine.arguments.contains("--shortcut-self-test") {ShortcutTests.run();return}
         if CommandLine.arguments.contains("--localization-self-test") {LocalizationTests.run();return}
         if CommandLine.arguments.contains("--self-test") {SelfTest.run();return}
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-ui-snapshots") {
+            let dir = CommandLine.arguments.indices.contains(idx + 1) ? CommandLine.arguments[idx + 1] : ".build/ui-snapshots"
+            UISnapshots.run(outputDir: dir)
+            return
+        }
         let delegate = AppDelegate(); app.delegate = delegate; app.setActivationPolicy(.regular); app.run()
         withExtendedLifetime(delegate) {}
     }
@@ -20,7 +25,8 @@ import Sparkle
     @Published private(set) var automaticallyChecksForUpdates:Bool
 
     private init() {
-        controller = SPUStandardUpdaterController(startingUpdater:true, updaterDelegate:nil, userDriverDelegate:nil)
+        let isAppBundle = Bundle.main.bundleURL.pathExtension == "app"
+        controller = SPUStandardUpdaterController(startingUpdater: isAppBundle, updaterDelegate: nil, userDriverDelegate: nil)
         automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
     }
     func setAutomaticChecks(_ enabled:Bool) {
@@ -109,6 +115,9 @@ import Sparkle
             shortcuts: shortcuts,
             onCapture: { [weak self] mode in self?.model.capture(mode) },
             onOpenMain: { [weak self] in self?.show() },
+            onOpenRecent: { [weak self] item in self?.model.openRecent(item) },
+            onCopyRecent: { [weak self] item in self?.model.copyRecent(item) ?? false },
+            onClearRecent: { [weak self] in self?.model.clearRecent(confirm: true) },
             onStopRecord: { [weak self] in self?.stopRecord() },
             onCheckUpdates: { [weak self] in self?.checkForUpdates() },
             onOpenSettings: { [weak self] in self?.settings() },
