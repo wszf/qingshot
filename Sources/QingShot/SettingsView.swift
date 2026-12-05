@@ -1,0 +1,822 @@
+import AppKit
+import SwiftUI
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, shortcuts, appearance, updates
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return L("通用与编辑")
+        case .shortcuts: return L("快捷键")
+        case .appearance: return L("外观")
+        case .updates: return L("软件更新")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .shortcuts: return "keyboard"
+        case .appearance: return "circle.lefthalf.filled"
+        case .updates: return "arrow.clockwise"
+        }
+    }
+}
+
+struct SettingsShellView: View {
+    @ObservedObject var languageStore = LanguageStore.shared
+    @ObservedObject var store: ShortcutStore
+    @ObservedObject var updates = UpdateManager.shared
+    @ObservedObject var appearance = AppearanceStore.shared
+    @ObservedObject var prefs = PreferencesStore.shared
+    @State private var selectedTab: SettingsTab = .general
+
+    private var activeShortcutCount: Int {
+        CaptureAction.allCases.filter { store.shortcut($0) != nil }.count
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar.frame(width: 206)
+            Rectangle().fill(Theme.borderHairline).frame(width: 0.5)
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.settings)
+        }
+        .frame(width: 820, height: 626)
+        .tint(Theme.accent)
+        .environment(\.locale, Locale(identifier: Localization.languageCode()))
+        .onChange(of: selectedTab) { _, tab in
+            if tab != .shortcuts { store.cancelRecording() }
+        }
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // App identity header below traffic lights
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Theme.accent)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.textOnAccent)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("轻截图设置"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(Theme.appVersionString)
+                        .font(Theme.Typography.mono(10.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 44)
+            .padding(.bottom, 18)
+
+            VStack(spacing: 3) {
+                ForEach(SettingsTab.allCases) { tab in
+                    SidebarTabItem(
+                        tab: tab,
+                        selected: selectedTab == tab,
+                        badge: tab == .shortcuts ? "\(activeShortcutCount)" : nil
+                    ) {
+                        selectedTab = tab
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+
+            Spacer()
+
+            Text(
+                selectedTab == .shortcuts
+                    ? L("全局快捷键由 Carbon API 注册，关闭主窗口后依然随时响应。")
+                    : L("所有设置自动保存并即时生效，截图与 OCR 均在本机处理。")
+            )
+            .font(.system(size: 10.5))
+            .foregroundStyle(Theme.textTertiary)
+            .lineSpacing(3)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 18)
+        }
+        .background(VisualEffectView(material: .sidebar, blendingMode: .behindWindow))
+    }
+
+    // MARK: - Detail Pane
+
+    @ViewBuilder
+    private var detailPane: some View {
+        switch selectedTab {
+        case .general:
+            generalTab
+        case .shortcuts:
+            shortcutsTab
+        case .appearance:
+            appearanceTab
+        case .updates:
+            updatesTab
+        }
+    }
+
+    // MARK: - Tab 1: General & Editing
+
+    private var generalTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                pageHeader(title: L("通用与编辑"), trailing: L("自动保存 · 即时生效"))
+
+                sectionLabel(L("界面与外观"))
+                SettingsCard {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .center, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("界面语言"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("更改语言后立即生效。系统文件对话框跟随 macOS 的语言设置。"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer(minLength: 12)
+                            Picker("", selection: $languageStore.selection) {
+                                ForEach(AppLanguage.allCases) { lang in
+                                    Text(lang.title).tag(lang)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 170)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+
+                        cardDivider
+
+                        HStack(alignment: .center, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("外观主题"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("支持浅色、深色或随系统自动切换"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer(minLength: 12)
+                            HStack(spacing: 10) {
+                                ForEach(AppAppearance.allCases) { mode in
+                                    AppearanceVisualCard(
+                                        mode: mode,
+                                        selected: appearance.selection == mode,
+                                        compact: true
+                                    ) {
+                                        appearance.selection = mode
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                    }
+                }
+
+                sectionLabel(L("截图与标注体验"))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("截图后编辑方式"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("仅影响区域截图和窗口截图；全屏截图使用居中小编辑器。"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            HStack(spacing: 12) {
+                                PostCaptureModeCard(
+                                    mode: .editor,
+                                    badgeTitle: L("A · 居中小编辑器"),
+                                    description: L("屏幕居中浮窗，支持标注、渐变背景美化、留白与拖拽分享"),
+                                    selected: prefs.postCaptureMode == .editor
+                                ) {
+                                    prefs.postCaptureMode = .editor
+                                }
+                                PostCaptureModeCard(
+                                    mode: .inline,
+                                    badgeTitle: L("B · 在选区上直接标注"),
+                                    description: L("保持冻结画面，工具栏贴选区下方，画完回车复制"),
+                                    selected: prefs.postCaptureMode == .inline
+                                ) {
+                                    prefs.postCaptureMode = .inline
+                                }
+                            }
+                        }
+                        .padding(16)
+
+                        cardDivider
+
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("截图时自动识别窗口"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("移动鼠标自动高亮下方窗口，单击直接选中，拖动仍可自由框选。"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $prefs.autoDetectWindows)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+
+                        cardDivider
+
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("自动检查更新（Sparkle）"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("每天自动检查一次；也可在应用菜单中手动检查。"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { updates.automaticallyChecksForUpdates },
+                                set: { updates.setAutomaticChecks($0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 26)
+        }
+    }
+
+    // MARK: - Tab 2: Shortcuts
+
+    private var shortcutsTab: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    pageHeader(title: L("全局快捷键"), trailing: L("美式键盘物理键位"))
+
+                    sectionLabel(L("截图触发键"))
+                    SettingsCard {
+                        VStack(spacing: 0) {
+                            ForEach(Array(CaptureAction.allCases.enumerated()), id: \.element.id) { idx, action in
+                                shortcutRow(for: action)
+                                if idx < CaptureAction.allCases.count - 1 {
+                                    cardDivider
+                                }
+                            }
+                        }
+                    }
+
+                    // Status / Recording / Error Banner
+                    HStack(spacing: 9) {
+                        Image(systemName: store.isError ? "exclamationmark.circle.fill" : (store.recording != nil ? "keyboard" : "checkmark.circle.fill"))
+                            .font(.system(size: 13))
+                        Text(store.message)
+                            .font(.system(size: 12))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(store.isError ? Theme.danger : Theme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(store.isError ? Theme.dangerTint : Theme.accentTint)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                            .strokeBorder(store.isError ? Theme.danger.opacity(0.35) : Theme.accentRing, lineWidth: 0.5)
+                    )
+
+                    sectionLabel(L("更新通道 (Sparkle)"))
+                    SettingsCard {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.accentTint)
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(L("轻截图 QingShot"))
+                                        .font(Theme.Typography.bodyMedium)
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(Theme.appVersionString)
+                                        .font(Theme.Typography.mono(10.5, weight: .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.accentTint)
+                                        .clipShape(Capsule())
+                                }
+                                Text(updates.automaticallyChecksForUpdates ? L("自动检查更新已开启 · 每日静默检查") : L("自动检查更新已关闭 · 可手动检查"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer()
+                            Button {
+                                updates.checkForUpdates()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 11.5))
+                                    Text(L("立即检查更新…"))
+                                }
+                            }
+                            .buttonStyle(GhostButtonStyle(height: 30, horizontalPadding: 12))
+                        }
+                        .padding(14)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 26)
+                .padding(.bottom, 16)
+            }
+
+            Rectangle().fill(Theme.borderHairline).frame(height: 0.5)
+            HStack(spacing: 10) {
+                Button {
+                    store.restoreDefaults()
+                } label: {
+                    Text(L("恢复默认"))
+                }
+                .buttonStyle(GhostButtonStyle(height: 30, horizontalPadding: 12))
+
+                if store.recording != nil {
+                    Button {
+                        store.cancelRecording()
+                    } label: {
+                        Text(L("取消录入"))
+                    }
+                    .buttonStyle(GhostButtonStyle(height: 30, horizontalPadding: 12))
+                }
+                Spacer()
+                Text(L("自动保存 · 即时生效"))
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.horizontal, 28)
+            .frame(height: 54)
+        }
+    }
+
+    private func shortcutSubtitle(for action: CaptureAction) -> String {
+        switch action {
+        case .area: return L("冻结屏幕并支持自动识别窗口或自由框选")
+        case .window: return L("悬停高亮任意窗口并独立无遮挡截取")
+        case .full: return L("截取光标所在显示器并进入居中编辑器")
+        }
+    }
+
+    private func shortcutRow(for action: CaptureAction) -> some View {
+        let isRecording = store.recording == action
+        let error = store.errors[action.rawValue]
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.accentTint)
+                    .frame(width: 34, height: 34)
+                Image(systemName: action.icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(action.title)
+                    .font(Theme.Typography.bodyMedium)
+                    .foregroundStyle(Theme.textPrimary)
+                if let error {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.danger)
+                } else if isRecording {
+                    Text(L("正在等待输入新组合键，按 Esc 取消"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.accent)
+                } else {
+                    Text(shortcutSubtitle(for: action))
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                store.beginRecording(action)
+            } label: {
+                Text(isRecording ? L("请按组合键…") : store.display(action))
+                    .font(Theme.Typography.mono(13, weight: .semibold))
+                    .foregroundStyle(isRecording ? Theme.accent : Theme.textPrimary)
+                    .frame(width: 142, height: 32)
+                    .background(isRecording ? Theme.accentTint : Theme.cardSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                            .strokeBorder(isRecording ? Theme.accent : Theme.borderStrong, lineWidth: isRecording ? 1.5 : 0.75)
+                    )
+                    .shadow(color: isRecording ? Theme.accent.opacity(0.28) : .clear, radius: 5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("设置{0}快捷键", action.title))
+            .accessibilityValue(store.display(action))
+
+            Button {
+                store.clear(action)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(Theme.control)
+                    .clipShape(Circle())
+                    .opacity(store.shortcut(action) == nil ? 0.35 : 1)
+            }
+            .buttonStyle(.plain)
+            .help(L("停用{0}快捷键", action.title))
+            .accessibilityLabel(L("停用{0}快捷键", action.title))
+            .disabled(store.shortcut(action) == nil)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    // MARK: - Tab 3: Appearance
+
+    private var appearanceTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                pageHeader(title: L("外观"), trailing: L("自动保存 · 即时生效"))
+
+                sectionLabel(L("外观主题"))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(L("支持浅色、深色或随系统自动切换"))
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        HStack(spacing: 14) {
+                            ForEach(AppAppearance.allCases) { mode in
+                                AppearanceVisualCard(
+                                    mode: mode,
+                                    selected: appearance.selection == mode,
+                                    compact: false
+                                ) {
+                                    appearance.selection = mode
+                                }
+                            }
+                        }
+                    }
+                    .padding(18)
+                }
+
+                sectionLabel(L("界面语言"))
+                SettingsCard {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(L("界面语言"))
+                                .font(Theme.Typography.bodyMedium)
+                                .foregroundStyle(Theme.textPrimary)
+                            Text(L("更改语言后立即生效。系统文件对话框跟随 macOS 的语言设置。"))
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $languageStore.selection) {
+                            ForEach(AppLanguage.allCases) { lang in
+                                Text(lang.title).tag(lang)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 170)
+                    }
+                    .padding(16)
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 26)
+        }
+    }
+
+    // MARK: - Tab 4: Updates
+
+    private var updatesTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                pageHeader(title: L("软件更新"), trailing: Theme.appVersionString)
+
+                sectionLabel(L("更新通道 (Sparkle)"))
+                SettingsCard {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Theme.accent)
+                                    .frame(width: 42, height: 42)
+                                Image(systemName: "viewfinder")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(Theme.textOnAccent)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(L("轻截图 QingShot"))
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(Theme.appVersionString)
+                                        .font(Theme.Typography.mono(11, weight: .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.accentTint)
+                                        .clipShape(Capsule())
+                                }
+                                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "13"
+                                Text("Build \(build)")
+                                    .font(Theme.Typography.mono(11, weight: .medium))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            Spacer()
+                            Button {
+                                updates.checkForUpdates()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 12))
+                                    Text(L("立即检查更新…"))
+                                }
+                            }
+                            .buttonStyle(AccentPrimaryButtonStyle(height: 32, horizontalPadding: 14))
+                        }
+                        .padding(16)
+
+                        cardDivider
+
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("自动检查更新（Sparkle）"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(L("每天自动检查一次；也可在应用菜单中手动检查。"))
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { updates.automaticallyChecksForUpdates },
+                                set: { updates.setAutomaticChecks($0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 26)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func pageHeader(title: String, trailing: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(Theme.Typography.pageTitle)
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+            Text(trailing)
+                .font(Theme.Typography.caption)
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.leading, 4)
+            .padding(.bottom, -10)
+    }
+
+    private var cardDivider: some View {
+        Rectangle()
+            .fill(Theme.borderHairline)
+            .frame(height: 0.5)
+            .padding(.horizontal, 16)
+    }
+}
+
+// MARK: - Supporting Components
+
+private struct SettingsCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+            )
+            .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
+    }
+}
+
+private struct SidebarTabItem: View {
+    let tab: SettingsTab
+    let selected: Bool
+    let badge: String?
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+                    .frame(width: 18)
+                Text(tab.title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Theme.textPrimary)
+                Spacer()
+                if let badge {
+                    Text(badge)
+                        .font(Theme.Typography.mono(10.5, weight: .semibold))
+                        .foregroundStyle(selected ? Theme.accent : Theme.textTertiary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 1.5)
+                        .background(selected ? Theme.accentTintStrong : Theme.control)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(selected ? Theme.accentTint : (hovering ? Theme.control : Color.clear))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.10), value: hovering)
+    }
+}
+
+private struct AppearanceVisualCard: View {
+    let mode: AppAppearance
+    let selected: Bool
+    let compact: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let w: CGFloat = compact ? 74 : 156
+        let h: CGFloat = compact ? 44 : 88
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack {
+                    switch mode {
+                    case .system:
+                        GeometryReader { geo in
+                            ZStack {
+                                Color(nsColor: NSColor(hex: 0xECEEF2))
+                                Path { p in
+                                    p.move(to: CGPoint(x: geo.size.width * 0.62, y: 0))
+                                    p.addLine(to: CGPoint(x: geo.size.width, y: 0))
+                                    p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
+                                    p.addLine(to: CGPoint(x: geo.size.width * 0.36, y: geo.size.height))
+                                    p.closeSubpath()
+                                }
+                                .fill(Color(nsColor: NSColor(hex: 0x16181D)))
+                            }
+                        }
+                    case .light:
+                        ZStack {
+                            Color(nsColor: NSColor(hex: 0xECEEF2))
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.white)
+                                .padding(compact ? 7 : 12)
+                                .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                        }
+                    case .dark:
+                        ZStack {
+                            Color(nsColor: NSColor(hex: 0x16181D))
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color(nsColor: NSColor(hex: 0x262930)))
+                                .padding(compact ? 7 : 12)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+                                        .padding(compact ? 7 : 12)
+                                )
+                        }
+                    }
+                }
+                .frame(width: w, height: h)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(selected ? Theme.accent : Theme.borderStrong, lineWidth: selected ? 2 : 0.75)
+                )
+
+                Text(mode.title)
+                    .font(.system(size: compact ? 11 : 12.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PostCaptureModeCard: View {
+    let mode: PostCaptureMode
+    let badgeTitle: String
+    let description: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                // Wireframe diagram
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Theme.control)
+                        .frame(height: 54)
+                    if mode == .editor {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Theme.card)
+                            .frame(width: 72, height: 34)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Theme.accent, lineWidth: 1.25)
+                            )
+                            .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+                    } else {
+                        VStack(spacing: 4) {
+                            Rectangle()
+                                .fill(Theme.card.opacity(0.9))
+                                .frame(width: 68, height: 24)
+                                .overlay(
+                                    Rectangle()
+                                        .strokeBorder(Theme.accent, lineWidth: 1.25)
+                                )
+                            Capsule()
+                                .fill(Color(nsColor: NSColor(hex: 0x262930)))
+                                .frame(width: 82, height: 8)
+                        }
+                        .offset(x: -24)
+                    }
+                }
+
+                HStack {
+                    Text(badgeTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    ZStack {
+                        Circle()
+                            .strokeBorder(selected ? Theme.accent : Theme.borderStrong, lineWidth: selected ? 1.75 : 1)
+                            .frame(width: 15, height: 15)
+                        if selected {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 7.5, height: 7.5)
+                        }
+                    }
+                }
+
+                Text(description)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(selected ? Theme.accentTint.opacity(0.45) : Theme.cardSubtle)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                    .strokeBorder(selected ? Theme.accent : Theme.borderHairline, lineWidth: selected ? 1.5 : 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}

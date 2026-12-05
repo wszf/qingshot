@@ -139,83 +139,33 @@ final class CarbonHotkeys: HotkeyRegistering {
     func cancelRecording() {guard recording != nil else {return};endRecording();isError = false;message = L("已取消，原快捷键保持不变。")}
     func clear(_ action:CaptureAction) {cancelRecording();update(action,to:nil)}
 }
-@MainActor final class SettingsController:NSObject,NSWindowDelegate {
-    private var window:NSWindow?
-    let shortcuts:ShortcutStore
-    init(shortcuts:ShortcutStore) {self.shortcuts = shortcuts}
+@MainActor final class SettingsController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    let shortcuts: ShortcutStore
+    init(shortcuts: ShortcutStore) { self.shortcuts = shortcuts }
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect:NSRect(x:0,y:0,width:640,height:848),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-            w.title = L("轻截图设置");w.isReleasedWhenClosed = false;w.delegate = self
-            w.contentView = NSHostingView(rootView:ShortcutSettingsView(store:shortcuts));w.center();window = w
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 626),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            w.title = L("轻截图设置")
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
+            w.isMovableByWindowBackground = true
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.contentView = NSHostingView(rootView: SettingsShellView(store: shortcuts))
+            w.center()
+            window = w
         }
-        NSApp.unhide(nil);NSApp.activate(ignoringOtherApps:true);window?.makeKeyAndOrderFront(nil)
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
-    func refreshLanguage() {window?.title = L("轻截图设置")}
-    func windowWillClose(_ notification:Notification) {shortcuts.cancelRecording()}
-    func windowDidResignKey(_ notification:Notification) {shortcuts.cancelRecording()}
-}
-struct ShortcutSettingsView:View {
-    @ObservedObject var languageStore = LanguageStore.shared
-    @ObservedObject var store:ShortcutStore
-    @ObservedObject var updates = UpdateManager.shared
-    @ObservedObject var appearance = AppearanceStore.shared
-    @State private var postCaptureMode = PostCaptureMode.stored()
-    @State private var autoDetectWindows = WindowDetection.isEnabled()
-    var body:some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack(spacing:13) {
-                Image(systemName:"keyboard").font(.system(size:25)).foregroundStyle(accent).frame(width:52,height:52).background(accent.opacity(0.1)).clipShape(RoundedRectangle(cornerRadius:13))
-                VStack(alignment:.leading,spacing:5) {Text(L("截图快捷键")).font(.system(size:22,weight:.semibold));Text(L("随手一按，捕捉眼前的灵感。")).foregroundStyle(.secondary).font(.system(size:12))}
-            }
-            VStack(alignment:.leading,spacing:8) {
-                Picker(L("语言"),selection:$languageStore.selection) {
-                    ForEach(AppLanguage.allCases) {language in Text(language.title).tag(language)}
-                }.pickerStyle(.menu).frame(maxWidth:340,alignment:.leading)
-                Text(L("更改语言后立即生效。系统文件对话框跟随 macOS 的语言设置。")).font(.system(size:11)).foregroundStyle(.secondary)
-            }
-            HStack(spacing:12) {
-                Text(L("外观")).font(.system(size:12,weight:.medium)).frame(width:40,alignment:.leading)
-                Picker(L("外观"),selection:$appearance.selection) {
-                    ForEach(AppAppearance.allCases) {mode in Text(mode.title).tag(mode)}
-                }.labelsHidden().pickerStyle(.segmented).frame(width:310)
-                Spacer()
-            }
-            VStack(alignment:.leading,spacing:8) {
-                Text(L("截图后编辑方式")).font(.system(size:12,weight:.medium))
-                Picker(L("截图后编辑方式"),selection:$postCaptureMode) {
-                    ForEach(PostCaptureMode.allCases) {mode in Text(mode.title).tag(mode)}
-                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:420,alignment:.leading)
-                Text(L("仅影响区域截图和窗口截图；全屏截图使用居中小编辑器。")).font(.system(size:11)).foregroundStyle(.secondary)
-            }.onChange(of:postCaptureMode) {_,mode in PostCaptureMode.save(mode)}
-            VStack(alignment:.leading,spacing:8) {
-                Toggle(L("截图时自动识别窗口"),isOn:$autoDetectWindows)
-                    .toggleStyle(.switch).fixedSize()
-                Text(L("移动鼠标自动高亮下方窗口，单击直接选中，拖动仍可自由框选。")).font(.system(size:11)).foregroundStyle(.secondary)
-            }.onChange(of:autoDetectWindows) {_,enabled in WindowDetection.setEnabled(enabled)}
-            VStack(alignment:.leading,spacing:8) {
-                Toggle(L("自动检查更新"),isOn:Binding(get:{updates.automaticallyChecksForUpdates},set:{updates.setAutomaticChecks($0)}))
-                    .toggleStyle(.switch).fixedSize()
-                Text(L("每天自动检查一次；也可在应用菜单中手动检查。")).font(.system(size:11)).foregroundStyle(.secondary)
-            }
-            VStack(spacing:0) {
-                ForEach(CaptureAction.allCases) {action in
-                    HStack(spacing:12) {
-                        Image(systemName:action.icon).foregroundStyle(accent).frame(width:24)
-                        VStack(alignment:.leading,spacing:4) {Text(action.title).font(.system(size:13,weight:.medium));if let error = store.errors[action.rawValue] {Text(error).font(.system(size:10)).foregroundStyle(.red)}}
-                        Spacer()
-                        Button {store.beginRecording(action)} label: {
-                            Text(store.recording == action ? L("请按组合键…") : store.display(action)).font(.system(size:14,weight:.medium,design:.monospaced)).frame(width:146,height:30)
-                        }.buttonStyle(.bordered).tint(store.recording == action ? accent : nil).accessibilityLabel(L("设置{0}快捷键" ,"\(action.title)")).accessibilityValue(store.display(action))
-                        Button {store.clear(action)} label: {Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)}.buttonStyle(.plain).help(L("停用{0}快捷键" ,"\(action.title)")).accessibilityLabel(L("停用{0}快捷键" ,"\(action.title)")).disabled(store.shortcut(action) == nil)
-                    }.padding(.horizontal,18).padding(.vertical,14)
-                    if action != .full {Divider().padding(.leading,54)}
-                }
-            }.background(Theme.card).clipShape(RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(Theme.stroke))
-            HStack(alignment:.top,spacing:8) {Image(systemName:store.isError ? "exclamationmark.circle" : store.recording == nil ? "checkmark.circle" : "keyboard");Text(store.message).fixedSize(horizontal:false,vertical:true)}.font(.system(size:12)).foregroundStyle(store.isError ? Color.red : accent).frame(minHeight:32,alignment:.topLeading)
-            Text(L("使用 ⌘ Command 或 ⌃ Control 搭配其他按键。快捷键全局生效；关闭编辑器后仍可使用。按键名称按美式键盘物理位置显示。")).font(.system(size:11)).foregroundStyle(.secondary).lineSpacing(4)
-            Divider()
-            HStack {Button(L("恢复默认")) {store.restoreDefaults()};Spacer();if store.recording != nil {Button(L("取消录入")) {store.cancelRecording()}};Text(L("自动保存 · 即时生效")).font(.system(size:11)).foregroundStyle(.secondary)}
-        }.padding(28).frame(width:640,height:848).background(Theme.settings).tint(accent)
-    }
+    func refreshLanguage() { window?.title = L("轻截图设置") }
+    func windowWillClose(_ notification: Notification) { shortcuts.cancelRecording() }
+    func windowDidResignKey(_ notification: Notification) { shortcuts.cancelRecording() }
 }

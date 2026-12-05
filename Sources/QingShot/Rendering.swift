@@ -4,7 +4,7 @@ enum MarkTool: String, CaseIterable, Identifiable {
     case arrow, rectangle, ellipse, pen, text, number, highlight, redact, crop
     var id: String { rawValue }
     var label: String { switch self { case .arrow: return L("箭头"); case .rectangle: return L("矩形"); case .ellipse: return L("圆形"); case .pen: return L("画笔"); case .text: return L("文字"); case .number: return L("序号"); case .highlight: return L("高亮"); case .redact: return L("遮盖"); case .crop: return L("裁剪") } }
-    var icon: String { switch self { case .arrow: return "arrow.up.right"; case .rectangle: return "rectangle"; case .ellipse: return "circle"; case .pen: return "pencil.tip"; case .text: return "textformat"; case .number: return "1.circle"; case .highlight: return "highlighter"; case .redact: return "rectangle.fill"; case .crop: return "crop" } }
+    var icon: String { switch self { case .arrow: return "arrow.up.right"; case .rectangle: return "rectangle"; case .ellipse: return "circle"; case .pen: return "pencil.tip"; case .text: return "character"; case .number: return "1.circle"; case .highlight: return "highlighter"; case .redact: return "checkerboard.rectangle"; case .crop: return "crop" } }
 }
 struct Mark {
     var tool: MarkTool
@@ -77,7 +77,7 @@ enum Renderer {
             let size = (m.text as NSString).size(withAttributes:attrs)
             (m.text as NSString).draw(at:CGPoint(x:a.x-size.width/2,y:a.y-size.height/2),withAttributes:attrs)
         case .crop:
-            NSColor.systemTeal.setStroke(); p.appendRect(m.rect); p.setLineDash([8,5], count:2, phase:0); p.stroke()
+            NSColor(hex: 0x34D1B2).setStroke(); p.appendRect(m.rect); p.setLineDash([8,5], count:2, phase:0); p.stroke()
         }
     }
     static func render(_ image: NSImage, marks: [Mark], backdrop: Backdrop = .none, padding: CGFloat = 64) -> NSImage {
@@ -119,23 +119,23 @@ enum Renderer {
     }
     static func demo() -> NSImage {
         bitmap(size:CGSize(width:1200,height:760)) {
-            NSColor(hex:0xF8FAF8).setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:1200,height:760)).fill()
-            NSColor(hex:0xE5ECE7).setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:1200,height:56)).fill()
-            for (i,c) in [NSColor.systemRed,.systemYellow,.systemGreen].enumerated() { c.setFill(); NSBezierPath(ovalIn:CGRect(x:24+i*23,y:22,width:12,height:12)).fill() }
+            NSColor(hex:0xF7F8FA).setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:1200,height:760)).fill()
+            NSColor(hex:0xECEEF2).setFill(); NSBezierPath(rect:CGRect(x:0,y:0,width:1200,height:56)).fill()
+            for (i,c) in [NSColor(hex:0xFF5F57),NSColor(hex:0xFEBC2E),NSColor(hex:0x28C840)].enumerated() { c.setFill(); NSBezierPath(ovalIn:CGRect(x:24+i*23,y:22,width:12,height:12)).fill() }
             func txt(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ color:NSColor,_ weight:NSFont.Weight = .regular) { (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color]) }
-            txt(L("QING STUDIO  /  工作空间"),64,100,18,NSColor(hex:0x5C786B),.semibold)
-            txt(L("把想法，变成看得见的进展。"),64,158,42,NSColor(hex:0x1D352C),.bold)
-            txt("Capture ideas. Make them clear.",64,223,23,NSColor(hex:0x75847D))
+            txt(L("QING STUDIO  /  工作空间"),64,100,18,NSColor(hex:0x0D8A72),.semibold)
+            txt(L("把想法，变成看得见的进展。"),64,158,42,NSColor(hex:0x14161A),.bold)
+            txt("Capture ideas. Make them clear.",64,223,23,NSColor(hex:0x5A606B))
             let labels = [L("设计探索"),L("原生体验"),L("准备分享")]
             for i in 0..<3 {
                 let x = CGFloat(64+i*364)
                 NSColor.white.setFill(); NSBezierPath(roundedRect:CGRect(x:x,y:310,width:336,height:275),xRadius:20,yRadius:20).fill()
-                txt("0\(i+1)",x+28,340,18,NSColor(hex:0x688577),.medium)
-                txt(labels[i],x+28,393,28,NSColor(hex:0x203D31),.semibold)
-                txt([L("清晰表达每一个细节"),L("让工具融入你的工作流"),L("用一张图，说清一件事")][i],x+28,440,17,NSColor(hex:0x74857C))
-                NSColor(hex:0xDDEFE5).setFill(); NSBezierPath(roundedRect:CGRect(x:x+28,y:508,width:200,height:12),xRadius:6,yRadius:6).fill()
+                txt("0\(i+1)",x+28,340,18,NSColor(hex:0x0D8A72),.medium)
+                txt(labels[i],x+28,393,28,NSColor(hex:0x14161A),.semibold)
+                txt([L("清晰表达每一个细节"),L("让工具融入你的工作流"),L("用一张图，说清一件事")][i],x+28,440,17,NSColor(hex:0x5A606B))
+                NSColor(hex:0xD6EFE9).setFill(); NSBezierPath(roundedRect:CGRect(x:x+28,y:508,width:200,height:12),xRadius:6,yRadius:6).fill()
             }
-            txt(L("试试箭头、标注与背景美化"),64,649,19,NSColor(hex:0x597568))
+            txt(L("试试箭头、标注与背景美化"),64,649,19,NSColor(hex:0x5A606B))
         }
     }
 }

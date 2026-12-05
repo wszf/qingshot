@@ -23,7 +23,13 @@ if /usr/bin/pgrep -x QingShot >/dev/null; then
 fi
 swift build -c release
 APP=".build/packaging/QingShot.app"
-./scripts/package-app.sh "$APP"
+VERSION="${QINGSHOT_VERSION:-}"
+BUILD="${QINGSHOT_BUILD:-}"
+if [[ -n "$VERSION" || -n "$BUILD" ]]; then
+    ./scripts/package-app.sh "$APP" "${VERSION:-0.3.0}" "${BUILD:-3}"
+else
+    ./scripts/package-app.sh "$APP"
+fi
 ./scripts/sign-app.sh "$IDENTITY" "$APP"
 # Finish and verify the staged bundle before replacing the installed local build.
 if [[ -d ../QingShot.app ]]; then

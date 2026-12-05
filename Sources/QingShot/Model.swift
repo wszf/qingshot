@@ -7,12 +7,24 @@ import UniformTypeIdentifiers
 struct HistoryItem: Identifiable { let id: URL; let image: NSImage; let date: Date }
 struct EditState { let image: NSImage; let marks: [Mark] }
 struct InlineBackup { let image:NSImage?; let marks:[Mark]; let name:String; let status:String; let undo:[EditState]; let redo:[EditState] }
+struct OCRBlock: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let boundingBox: CGRect
+    let confidence: Float
+}
+struct OCRResultData {
+    let image: NSImage
+    let blocks: [OCRBlock]
+    let confidence: Float
+    let elapsedMs: Int
+}
 @MainActor final class ShotModel: ObservableObject {
     static let shared = ShotModel()
     @Published var image: NSImage?
     @Published var marks: [Mark] = []
     @Published var tool: MarkTool = .arrow
-    @Published var color: Color = Color(nsColor:NSColor(hex:0xF26C4F))
+    @Published var color: Color = Color(nsColor:NSColor(hex:0xFF4D4F))
     @Published var lineWidth: Double = 5
     @Published var backdrop: Backdrop = .none
     @Published var padding: Double = 64
@@ -23,6 +35,9 @@ struct InlineBackup { let image:NSImage?; let marks:[Mark]; let name:String; let
     @Published var recordStarting = false
     @Published var showOCR = false
     @Published var ocrText = ""
+    @Published var ocrResult: OCRResultData?
+    @Published var ocrSheetState: PanelOCRState = .idle
+    @Published var ocrSheetNotice: String?
     @Published var name = L("未命名截图")
     @Published var revision = 0
     var undoStack: [EditState] = [], redoStack: [EditState] = []
@@ -30,6 +45,8 @@ struct InlineBackup { let image:NSImage?; let marks:[Mark]; let name:String; let
     var quickPanel: NSPanel?
     lazy var postCapture = PostCaptureController(model:self)
     var pins: [NSWindow] = []
+    var pinControllers: [PinWindowController] = []
+    var ocrSourceImage: NSImage?
     var didRequestScreenAccess = false
     var captureSession: FrozenCaptureSession?
     var inlineBackup: InlineBackup?
@@ -161,37 +178,115 @@ struct InlineBackup { let image:NSImage?; let marks:[Mark]; let name:String; let
     }
     func showQuickPanel() {postCapture.show()}
     func pin() {
-        guard let img = output() else {return}
-        let s = img.pixelSize, factor = min(1,480/s.width,600/s.height)
-        let panel = NSPanel(contentRect:NSRect(x:0,y:0,width:s.width*factor,height:s.height*factor),styleMask:[.titled,.closable,.resizable,.utilityWindow],backing:.buffered,defer:false)
-        panel.title = L("置顶参考 · 关闭窗口即可取消"); panel.isReleasedWhenClosed = false; panel.level = .floating; panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
-        let view = NSImageView(); view.image = img; view.imageScaling = .scaleProportionallyUpOrDown; panel.contentView = view; panel.center(); panel.orderFrontRegardless(); pins.removeAll {!$0.isVisible}; pins.append(panel); status = L("图片已置顶，可拖动或缩放")
+        guard let img = output() else { return }
+        pin(image: img)
     }
-    func recognize(showSheet:Bool = true, completion:((String,Error?) -> Void)? = nil) {
-        guard let img = image, !busy, let cg = Renderer.render(img,marks:marks).cgImage(forProposedRect:nil,context:nil,hints:nil) else {
-            completion?("",NSError(domain:"QingShot",code:1,userInfo:[NSLocalizedDescriptionKey:L("文字识别失败")]))
+
+    func pin(image img: NSImage) {
+        let controller = PinWindowController(
+            image: img,
+            onOCR: { [weak self] pinnedImage in
+                guard let self else { return }
+                self.showWindow()
+                self.recognize(image: pinnedImage, showSheet: true)
+            },
+            onClosed: { [weak self] closed in
+                guard let self else { return }
+                self.pinControllers.removeAll { $0 === closed }
+                self.pins = self.pinControllers.map(\.panel)
+            }
+        )
+        pinControllers.removeAll { !$0.panel.isVisible }
+        pinControllers.append(controller)
+        pins = pinControllers.map(\.panel)
+        status = L("图片已置顶，可拖动或缩放")
+    }
+
+    func recognize(showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
+        guard let img = image else {
+            completion?("", NSError(domain: "QingShot", code: 1, userInfo: [NSLocalizedDescriptionKey: L("文字识别失败")]))
             return
         }
-        busy = true; status = L("正在本机识别文字…")
-        DispatchQueue.global(qos:.userInitiated).async {
-            let req = VNRecognizeTextRequest(); req.recognitionLevel = .accurate; req.recognitionLanguages = ["zh-Hans","en-US"]; req.usesLanguageCorrection = true
+        let rendered = Renderer.render(img, marks: marks)
+        recognize(image: rendered, showSheet: showSheet, completion: completion)
+    }
+
+    func recognize(image sourceImage: NSImage, showSheet: Bool = true, completion: ((String, Error?) -> Void)? = nil) {
+        guard !busy, let cg = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            completion?("", NSError(domain: "QingShot", code: 1, userInfo: [NSLocalizedDescriptionKey: L("文字识别失败")]))
+            return
+        }
+        busy = true
+        ocrSourceImage = sourceImage
+        status = L("正在本机识别文字…")
+        if showSheet {
+            ocrSheetState = .running
+            ocrSheetNotice = nil
+            ocrResult = OCRResultData(image: sourceImage, blocks: [], confidence: 0, elapsedMs: 0)
+            showOCR = true
+        }
+        let startedAt = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.recognitionLanguages = ["zh-Hans", "en-US"]
+            req.usesLanguageCorrection = true
             do {
-                try VNImageRequestHandler(cgImage:cg,options:[:]).perform([req])
-                let text = (req.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:"\n")
+                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+                let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - startedAt) * 1000).rounded()))
+                let observations = req.results ?? []
+                var blocks: [OCRBlock] = []
+                var lines: [String] = []
+                var confSum: Float = 0
+                for obs in observations {
+                    guard let top = obs.topCandidates(1).first else { continue }
+                    lines.append(top.string)
+                    confSum += top.confidence
+                    blocks.append(OCRBlock(text: top.string, boundingBox: obs.boundingBox, confidence: top.confidence))
+                }
+                let text = lines.joined(separator: "\n")
+                let avgConf = blocks.isEmpty ? 0 : confSum / Float(blocks.count)
+                let resultData = OCRResultData(image: sourceImage, blocks: blocks, confidence: avgConf, elapsedMs: elapsedMs)
                 Task { @MainActor in
-                    self.busy = false; self.ocrText = text
-                    if showSheet {self.showOCR = true}
+                    self.busy = false
+                    self.ocrText = text
+                    self.ocrResult = resultData
+                    if showSheet {
+                        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.ocrSheetState = .empty
+                            self.ocrSheetNotice = nil
+                        } else {
+                            self.ocrSheetState = .result
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            self.ocrSheetNotice = L("已自动复制到剪贴板")
+                        }
+                        self.showOCR = true
+                    }
                     self.status = text.isEmpty ? L("没有识别到文字") : L("文字识别完成，可编辑后复制")
-                    completion?(text,nil)
+                    completion?(text, nil)
                 }
             } catch {
                 Task { @MainActor in
-                    self.busy = false; self.status = L("文字识别失败")
-                    if showSheet {self.alert(L("文字识别失败"),error.localizedDescription)}
-                    completion?("",error)
+                    self.busy = false
+                    self.status = L("文字识别失败")
+                    if showSheet {
+                        self.ocrSheetState = .error(error.localizedDescription)
+                        self.ocrSheetNotice = nil
+                        self.showOCR = true
+                    }
+                    completion?("", error)
                 }
             }
         }
+    }
+
+    func copyOCRText() {
+        guard !ocrText.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ocrText, forType: .string)
+        ocrSheetNotice = L("已复制识别文字")
+        status = L("已复制识别文字")
     }
     func stitch() {
         let p = NSOpenPanel(); p.allowedContentTypes = [.png,.jpeg]; p.allowsMultipleSelection = true; p.message = L("选择至少两张图片，按文件名升序从上到下拼接。")

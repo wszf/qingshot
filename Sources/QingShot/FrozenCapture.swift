@@ -379,12 +379,20 @@ enum FrozenCapture {
         onInlineEnd?(kept)
     }
 
+    private func toolbarSize(for selection: NSRect, screen: NSScreen?) -> CGSize {
+        let maxW = max(320, (screen?.frame.width ?? 860) - 16)
+        let singleRow = selection.width >= 820 && maxW >= 820
+        if singleRow {
+            return CGSize(width: min(856, maxW), height: 42)
+        }
+        return CGSize(width: min(500, maxW), height: 78)
+    }
+
     private func showToolbar(selection: NSRect) {
         guard let model else { return }
         let center = NSPoint(x: selection.midX, y: selection.midY)
         let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main
-        let width = min(820, max(320, (screen?.frame.width ?? 820) - 16))
-        let size = CGSize(width: width, height: width >= 800 ? 46 : 72)
+        let size = toolbarSize(for: selection, screen: screen)
         let content = InlineToolbarView(
             model: model,
             onCancel: { [weak self] in self?.finishInline(kept: false) },
@@ -416,7 +424,9 @@ enum FrozenCapture {
         let center = NSPoint(x: selection.midX, y: selection.midY)
         let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main ?? windows.first?.screen
         guard let screen else { return }
-        toolbar.setFrame(InlineToolbarLayout.frame(selection: selection, size: toolbar.frame.size, screen: screen.frame), display: true)
+        let size = toolbarSize(for: selection, screen: screen)
+        let frame = InlineToolbarLayout.frame(selection: selection, size: size, screen: screen.frame, gap: 12)
+        toolbar.setFrame(frame, display: true)
     }
 
     private func installMonitor() {
@@ -424,8 +434,16 @@ enum FrozenCapture {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = event.window,
                   self.windows.contains(where: { $0 === window }) || window === self.toolbar,
-                  CaptureKeyRouter.isTextInput(window) == false,
-                  let action = CaptureKeyRouter.action(event) else { return event }
+                  CaptureKeyRouter.isTextInput(window) == false else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Unmodified 'C' copies the hovered pixel hex color before inline editing starts.
+            if !self.inlineStarted, flags.isEmpty, event.keyCode == 8 {
+                if let view = self.overlayViews.first(where: { $0.hasCursor }) ?? self.overlayViews.first,
+                   view.copyCurrentPixelHex() != nil {
+                    return nil
+                }
+            }
+            guard let action = CaptureKeyRouter.action(event) else { return event }
             if !self.isInline {
                 if case .cancel = action { self.cancel(); return nil }
                 return event
@@ -497,6 +515,27 @@ final class FrozenOverlayWindow: NSWindow {
     override func cancelOperation(_ sender:Any?) {onCancel?()}
 }
 
+private enum SelectionChromeStyle {
+    static let accent = NSColor(hex: 0x34D1B2)
+    static let outerHalo = NSColor.black.withAlphaComponent(0.45)
+    static let dimIdle = NSColor(hex: 0x05080C, alpha: 0.46)
+    static let dimWindow = NSColor(hex: 0x05080C, alpha: 0.54)
+    static let dimDrag = NSColor(hex: 0x05080C, alpha: 0.54)
+    static let dimInline = NSColor(hex: 0x05080C, alpha: 0.60)
+    static let windowTint = NSColor(hex: 0x34D1B2, alpha: 0.06)
+    static let crosshair = NSColor(hex: 0x34D1B2, alpha: 0.28)
+    static let hudFill = NSColor(hex: 0x16181D, alpha: 0.88)
+    static let hudBorder = NSColor.white.withAlphaComponent(0.14)
+    static let hudSeparator = NSColor.white.withAlphaComponent(0.18)
+    static let hudPrimary = NSColor(hex: 0xF2F4F8)
+    static let hudSecondary = NSColor(hex: 0x9CA3AF)
+    static let keycapFill = NSColor.white.withAlphaComponent(0.11)
+    static let keycapBorder = NSColor.white.withAlphaComponent(0.16)
+    static let handleDiameter: CGFloat = 9
+    static let loupeSize = CGSize(width: 136, height: 126)
+    static let loupePreviewHeight: CGFloat = 86
+}
+
 private enum InlineHandle: CaseIterable {case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left}
 
 final class FrozenOverlayView: NSView {
@@ -517,7 +556,12 @@ final class FrozenOverlayView: NSView {
     var onInlineCancel: (() -> Void)?
     private var start: NSPoint?
     private var current: NSPoint?
+    private var cursorPoint: NSPoint?
+    private var lastLoupeFrame: NSRect = .null
+    private var copiedHexNotice: String?
+    private var copiedHexClearWork: DispatchWorkItem?
     private var isDraggingArea = false
+    private var lockSquare = false
     private var isSelectionLocked = false
     private var detectedHit: WindowHitResult?
     private var hoveredWindow: WindowHitResult?
@@ -529,6 +573,8 @@ final class FrozenOverlayView: NSView {
     private var resizeHandle: InlineHandle?
     private var dragStart: NSPoint?
     private var dragOriginal: NSRect?
+
+    var hasCursor: Bool { cursorPoint != nil }
 
     init(
         frame: FrozenFrame,
@@ -563,9 +609,12 @@ final class FrozenOverlayView: NSView {
     }
 
     func clearHover() {
-        guard detectedHit != nil || hoveredWindow != nil else { return }
+        let hadState = detectedHit != nil || hoveredWindow != nil || cursorPoint != nil
+        guard hadState else { return }
         detectedHit = nil
         hoveredWindow = nil
+        cursorPoint = nil
+        lastLoupeFrame = .null
         needsDisplay = true
     }
 
@@ -573,6 +622,8 @@ final class FrozenOverlayView: NSView {
         isSelectionLocked = true
         start = nil
         current = nil
+        cursorPoint = nil
+        lastLoupeFrame = .null
         isDraggingArea = false
         clearHover()
     }
@@ -581,7 +632,8 @@ final class FrozenOverlayView: NSView {
         inlineSelection = selection
         inlineModel = model
         self.usesIndependentImage = usesIndependentImage
-        start = nil; current = nil; isDraggingArea = false; detectedHit = nil; hoveredWindow = nil
+        start = nil; current = nil; cursorPoint = nil; lastLoupeFrame = .null
+        isDraggingArea = false; detectedHit = nil; hoveredWindow = nil
         revisionSink = model.$revision.sink { [weak self] _ in self?.needsDisplay = true }
         needsDisplay = true
     }
@@ -591,8 +643,43 @@ final class FrozenOverlayView: NSView {
         needsDisplay = true
     }
 
+    @discardableResult
+    func copyCurrentPixelHex() -> String? {
+        guard inlineSelection == nil, let pt = cursorPoint else { return nil }
+        guard let sample = samplePixel(at: pt) else { return nil }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(sample.hex, forType: .string)
+        copiedHexNotice = sample.hex
+        copiedHexClearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.copiedHexNotice = nil
+            if !self.lastLoupeFrame.isNull {
+                self.setNeedsDisplay(self.lastLoupeFrame.insetBy(dx: -10, dy: -10))
+            } else {
+                self.needsDisplay = true
+            }
+        }
+        copiedHexClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+        if !lastLoupeFrame.isNull {
+            setNeedsDisplay(lastLoupeFrame.insetBy(dx: -10, dy: -10))
+        } else {
+            needsDisplay = true
+        }
+        return sample.hex
+    }
+
     private var dragRect: NSRect? {
         guard mode == "area", let start, let current else { return nil }
+        if lockSquare {
+            let dx = current.x - start.x
+            let dy = current.y - start.y
+            let side = max(abs(dx), abs(dy))
+            let endX = start.x + (dx >= 0 ? side : -side)
+            let endY = start.y + (dy >= 0 ? side : -side)
+            return NSRect(x: min(start.x, endX), y: min(start.y, endY), width: abs(endX - start.x), height: abs(endY - start.y)).intersection(bounds)
+        }
         return NSRect(x: min(start.x, current.x), y: min(start.y, current.y), width: abs(current.x - start.x), height: abs(current.y - start.y))
     }
 
@@ -630,32 +717,48 @@ final class FrozenOverlayView: NSView {
     private func updateHover(localPoint: NSPoint) {
         guard !isSelectionLocked else { return }
         if inlineMode, inlineSelection != nil { return }
+        let clamped = clampedLocalPoint(localPoint)
+        let hadCursor = cursorPoint != nil
+        cursorPoint = clamped
+        onHoverActivated?()
+
         if mode == "window" {
-            let hit = hitTest(at: localPoint)
+            let hit = hitTest(at: clamped)
             let next = hit.window != nil ? hit : nil
-            onHoverActivated?()
-            if next != hoveredWindow {
+            if next != hoveredWindow || !hadCursor {
                 hoveredWindow = next
                 needsDisplay = true
             }
             return
         }
-        guard mode == "area", autoDetectWindows, start == nil else { return }
-        let hit = hitTest(at: localPoint)
-        onHoverActivated?()
-        if hit != detectedHit {
-            detectedHit = hit
+        guard mode == "area", start == nil else { return }
+        let newLoupe = loupeRect(for: clamped)
+        if autoDetectWindows {
+            let hit = hitTest(at: clamped)
+            if hit != detectedHit || !hadCursor {
+                detectedHit = hit
+                lastLoupeFrame = newLoupe
+                needsDisplay = true
+                return
+            }
+        } else if !hadCursor {
+            lastLoupeFrame = newLoupe
             needsDisplay = true
+            return
         }
+        // Only the loupe moved: redraw only the union of old & new loupe bounds for 120Hz smoothness.
+        let dirty = lastLoupeFrame.isNull ? newLoupe : lastLoupeFrame.union(newLoupe)
+        lastLoupeFrame = newLoupe
+        setNeedsDisplay(dirty.insetBy(dx: -10, dy: -10))
     }
 
     override func draw(_ dirtyRect: NSRect) {
         Renderer.drawImage(frozen.image, in: bounds)
         if inlineMode {
-            if inlineSelection != nil {drawInline()} else if mode == "window" {drawWindows()} else {drawArea()}
+            if inlineSelection != nil { drawInline() } else if mode == "window" { drawWindows() } else { drawArea() }
             return
         }
-        if mode == "area" {drawArea()} else {drawWindows()}
+        if mode == "area" { drawArea() } else { drawWindows() }
     }
 
     private func drawArea() {
@@ -666,31 +769,100 @@ final class FrozenOverlayView: NSView {
                 scale: frozen.scale,
                 imageSize: CGSize(width: frozen.cgImage.width, height: frozen.cgImage.height)
             )
-            drawSelectionChrome(for: r, pixelSize: pixels.size)
+            drawDragChrome(for: r, pixelSize: pixels.size)
+            if let cursor = cursorPoint {
+                drawLoupe(at: cursor)
+            }
+            drawBottomHint(items: [
+                (L("松开"), L("进入编辑")),
+                ("⇧", L("锁定正方形")),
+                ("C", L("复制色值")),
+                ("Esc", L("取消"))
+            ])
             return
         }
         if autoDetectWindows, let hit = detectedHit, hit.viewRect.width >= 1, hit.viewRect.height >= 1 {
-            drawSelectionChrome(for: hit.viewRect, pixelSize: hit.pixelRect.size)
+            drawWindowDetectChrome(for: hit)
+            if let cursor = cursorPoint {
+                drawLoupe(at: cursor)
+            }
+            drawBottomHint(items: [
+                (L("单击"), L("截取当前窗口")),
+                (L("拖动"), L("自由框选")),
+                ("C", L("复制色值")),
+                ("Esc", L("取消"))
+            ])
             return
         }
-        NSColor.black.withAlphaComponent(0.35).setFill()
+        SelectionChromeStyle.dimIdle.setFill()
         NSBezierPath(rect: bounds).fill()
+        if let cursor = cursorPoint {
+            drawCrosshairs(at: cursor)
+            drawLoupe(at: cursor)
+            drawBottomHint(items: [
+                (L("拖动"), L("自由框选")),
+                ("C", L("复制色值")),
+                ("Esc", L("取消"))
+            ])
+        }
     }
 
-    private func drawSelectionChrome(for rect: NSRect, pixelSize: CGSize) {
+    private func drawWindowDetectChrome(for hit: WindowHitResult) {
+        let r = hit.viewRect.intersection(bounds)
+        guard !r.isEmpty else { return }
+        SelectionChromeStyle.dimWindow.setFill()
+        dim(around: r)
+        SelectionChromeStyle.windowTint.setFill()
+        NSBezierPath(rect: r).fill()
+        drawCeladonBorder(around: r, lineWidth: 1.75)
+
+        let dimText = "\(Int(hit.pixelRect.width.rounded())) × \(Int(hit.pixelRect.height.rounded())) px"
+        if let window = hit.window {
+            let rawTitle = window.title.isEmpty ? window.owner : "\(window.owner) — \(window.title)"
+            let title = rawTitle.count > 36 ? String(rawTitle.prefix(35)) + "…" : rawTitle
+            drawBadge(leading: title, trailing: dimText, near: r, above: true, showWindowIcon: true)
+        } else {
+            drawBadge(leading: dimText, trailing: L("全屏"), near: r, above: true, accentLeading: true)
+        }
+    }
+
+    private func drawDragChrome(for rect: NSRect, pixelSize: CGSize) {
         let r = rect.intersection(bounds)
         guard !r.isEmpty else { return }
-        NSColor.black.withAlphaComponent(0.45).setFill()
+        SelectionChromeStyle.dimDrag.setFill()
         dim(around: r)
-        let outerRect = strokeBounds(for: r)
-        NSColor.white.setStroke()
-        let border = NSBezierPath(rect: outerRect); border.lineWidth = 2; border.stroke()
-        let innerRect = outerRect.insetBy(dx: 1, dy: 1)
-        if innerRect.width > 0, innerRect.height > 0 {
-            NSColor.black.withAlphaComponent(0.6).setStroke()
-            let inner = NSBezierPath(rect: innerRect); inner.lineWidth = 1; inner.stroke()
+        if let cursor = cursorPoint {
+            drawCrosshairs(at: cursor)
         }
-        drawLabel("\(Int(pixelSize.width.rounded())) × \(Int(pixelSize.height.rounded()))", near: r)
+        drawCeladonBorder(around: r, lineWidth: 1.5)
+        drawHandles(r)
+        let dimText = "\(Int(pixelSize.width.rounded())) × \(Int(pixelSize.height.rounded())) px"
+        let scaleText = frozen.scale >= 1.5 ? "\(Int(frozen.scale.rounded()))× Retina" : "1×"
+        drawBadge(leading: dimText, trailing: scaleText, near: r, above: true, accentLeading: true)
+    }
+
+    private func drawCeladonBorder(around rect: NSRect, lineWidth: CGFloat) {
+        let outer = strokeBounds(for: rect)
+        SelectionChromeStyle.outerHalo.setStroke()
+        let halo = NSBezierPath(rect: outer.insetBy(dx: -0.75, dy: -0.75))
+        halo.lineWidth = lineWidth + 1.5
+        halo.stroke()
+
+        SelectionChromeStyle.accent.setStroke()
+        let border = NSBezierPath(rect: outer)
+        border.lineWidth = lineWidth
+        border.stroke()
+    }
+
+    private func drawCrosshairs(at point: NSPoint) {
+        SelectionChromeStyle.crosshair.setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = 0.75
+        path.move(to: NSPoint(x: 0, y: point.y + 0.5))
+        path.line(to: NSPoint(x: bounds.width, y: point.y + 0.5))
+        path.move(to: NSPoint(x: point.x + 0.5, y: 0))
+        path.line(to: NSPoint(x: point.x + 0.5, y: bounds.height))
+        path.stroke()
     }
 
     private func strokeBounds(for rect: NSRect) -> NSRect {
@@ -715,7 +887,7 @@ final class FrozenOverlayView: NSView {
         guard let selection = inlineSelection else { return }
         let local = localRect(selection).intersection(bounds)
         guard !local.isEmpty else { return }
-        NSColor.black.withAlphaComponent(0.5).setFill()
+        SelectionChromeStyle.dimInline.setFill()
         dim(around: local)
         if let model = inlineModel {
             NSGraphicsContext.saveGraphicsState()
@@ -729,16 +901,22 @@ final class FrozenOverlayView: NSView {
             let scaleX = imgSize.width > 0 ? local.width / imgSize.width : (1 / frozen.scale)
             let scaleY = imgSize.height > 0 ? local.height / imgSize.height : (1 / frozen.scale)
             context.scaleBy(x: scaleX, y: scaleY)
-            for mark in model.marks {Renderer.drawMark(mark)}
-            if let draft {Renderer.drawMark(draft)}
+            for mark in model.marks { Renderer.drawMark(mark) }
+            if let draft { Renderer.drawMark(draft) }
             NSGraphicsContext.restoreGraphicsState()
         }
-        NSColor.systemBlue.setStroke()
-        let border = NSBezierPath(rect: local); border.lineWidth = 2; border.stroke()
-        if (inlineModel?.marks.isEmpty ?? true), mode == "area" {drawHandles(local)}
+        drawCeladonBorder(around: local, lineWidth: 1.5)
+        if (inlineModel?.marks.isEmpty ?? true), mode == "area" { drawHandles(local) }
         let displayPixels = (usesIndependentImage ? inlineModel?.image?.pixelSize : nil)
             ?? CGSize(width: selection.width * frozen.scale, height: selection.height * frozen.scale)
-        drawLabel("\(Int(displayPixels.width.rounded())) × \(Int(displayPixels.height.rounded()))", near: local, above: true)
+        let dimText = "\(Int(displayPixels.width.rounded())) × \(Int(displayPixels.height.rounded())) px"
+        drawBadge(leading: dimText, trailing: L("就地标注 B 模式"), near: local, above: true, accentLeading: true)
+        drawBottomHint(items: [
+            ("1–9", L("切换工具")),
+            ("⌘Z", L("撤销")),
+            (L("双击选区 / ⏎"), L("复制并结束")),
+            ("Esc", L("取消"))
+        ])
     }
 
     private func dim(around rect: NSRect) {
@@ -746,53 +924,344 @@ final class FrozenOverlayView: NSView {
                        NSRect(x: 0, y: rect.maxY, width: bounds.width, height: bounds.height - rect.maxY),
                        NSRect(x: 0, y: rect.minY, width: rect.minX, height: rect.height),
                        NSRect(x: rect.maxX, y: rect.minY, width: bounds.width - rect.maxX, height: rect.height)] {
-            if !region.isEmpty {NSBezierPath(rect: region).fill()}
+            if !region.isEmpty { NSBezierPath(rect: region).fill() }
         }
     }
 
     private func drawHandles(_ rect: NSRect) {
-        let points = [NSPoint(x: rect.minX, y: rect.minY), NSPoint(x: rect.midX, y: rect.minY), NSPoint(x: rect.maxX, y: rect.minY),
-                      NSPoint(x: rect.maxX, y: rect.midY), NSPoint(x: rect.maxX, y: rect.maxY), NSPoint(x: rect.midX, y: rect.maxY),
-                      NSPoint(x: rect.minX, y: rect.maxY), NSPoint(x: rect.minX, y: rect.midY)]
-        NSColor.white.setFill(); NSColor.systemBlue.setStroke()
+        let d = SelectionChromeStyle.handleDiameter
+        let r = d / 2
+        let points = [
+            NSPoint(x: rect.minX, y: rect.minY), NSPoint(x: rect.midX, y: rect.minY), NSPoint(x: rect.maxX, y: rect.minY),
+            NSPoint(x: rect.maxX, y: rect.midY), NSPoint(x: rect.maxX, y: rect.maxY), NSPoint(x: rect.midX, y: rect.maxY),
+            NSPoint(x: rect.minX, y: rect.maxY), NSPoint(x: rect.minX, y: rect.midY)
+        ]
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
         for point in points {
-            let handle = NSRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)
-            NSBezierPath(rect: handle).fill()
-            let border = NSBezierPath(rect: handle); border.lineWidth = 1; border.stroke()
+            let circleRect = NSRect(x: point.x - r, y: point.y - r, width: d, height: d)
+            let oval = NSBezierPath(ovalIn: circleRect)
+            NSColor.white.setFill()
+            oval.fill()
+            SelectionChromeStyle.accent.setStroke()
+            oval.lineWidth = 1.8
+            oval.stroke()
         }
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawWindows() {
-        NSColor.black.withAlphaComponent(0.32).setFill()
+        SelectionChromeStyle.dimWindow.setFill()
         NSBezierPath(rect: bounds).fill()
-        guard let hit = hoveredWindow, let window = hit.window else { return }
-        let rect = hit.viewRect.intersection(bounds)
-        guard !rect.isEmpty else { return }
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: rect).addClip()
-        Renderer.drawImage(frozen.image, in: bounds)
-        NSGraphicsContext.restoreGraphicsState()
-        NSColor.systemBlue.withAlphaComponent(0.16).setFill()
-        NSBezierPath(rect: rect).fill()
-        NSColor.systemBlue.setStroke()
-        let border = NSBezierPath(rect: rect); border.lineWidth = 2.5; border.stroke()
-        let title = window.title.isEmpty ? window.owner : "\(window.owner) — \(window.title)"
-        drawLabel(title, near: rect)
+        if let hit = hoveredWindow, let window = hit.window {
+            let rect = hit.viewRect.intersection(bounds)
+            if !rect.isEmpty {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: rect).addClip()
+                Renderer.drawImage(frozen.image, in: bounds)
+                NSGraphicsContext.restoreGraphicsState()
+                SelectionChromeStyle.windowTint.setFill()
+                NSBezierPath(rect: rect).fill()
+                drawCeladonBorder(around: rect, lineWidth: 1.75)
+                let rawTitle = window.title.isEmpty ? window.owner : "\(window.owner) — \(window.title)"
+                let title = rawTitle.count > 36 ? String(rawTitle.prefix(35)) + "…" : rawTitle
+                let dimText = "\(Int(hit.pixelRect.width.rounded())) × \(Int(hit.pixelRect.height.rounded())) px"
+                drawBadge(leading: title, trailing: dimText, near: rect, above: true, showWindowIcon: true)
+            }
+        }
+        if cursorPoint != nil {
+            drawBottomHint(items: [
+                (L("单击"), L("截取当前窗口")),
+                ("Esc", L("取消"))
+            ])
+        }
     }
 
-    private func drawLabel(_ text: String, near rect: NSRect, above: Bool = false) {
-        guard !text.isEmpty else { return }
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white]
-        let size = (text as NSString).size(withAttributes: attrs)
-        var origin = above ? NSPoint(x: rect.minX + 8, y: rect.minY - size.height - 12) : NSPoint(x: rect.minX + 8, y: rect.maxY + 8)
-        if above && origin.y < 4 {origin.y = rect.minY + 8}
-        if !above && origin.y + size.height > bounds.height { origin.y = rect.maxY - size.height - 8 }
-        if origin.y < 4 { origin.y = 4 }
-        origin.x = min(max(4, origin.x), max(4, bounds.width - size.width - 12))
-        let background = NSRect(x: origin.x - 6, y: origin.y - 4, width: min(size.width + 12, bounds.width - 8), height: size.height + 8)
-        NSColor.black.withAlphaComponent(0.68).setFill()
-        NSBezierPath(roundedRect: background, xRadius: 5, yRadius: 5).fill()
-        (text as NSString).draw(at: origin, withAttributes: attrs)
+    // MARK: - Frosted HUD Badges, Loupe & Hint Pill
+
+    private func drawBadge(
+        leading: String,
+        trailing: String? = nil,
+        near rect: NSRect,
+        above: Bool = true,
+        accentLeading: Bool = false,
+        showWindowIcon: Bool = false
+    ) {
+        guard !leading.isEmpty else { return }
+        let leadingFont = accentLeading
+            ? NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+            : NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let trailingFont = accentLeading
+            ? NSFont.systemFont(ofSize: 11, weight: .regular)
+            : NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        let leadingAttrs: [NSAttributedString.Key: Any] = [
+            .font: leadingFont,
+            .foregroundColor: accentLeading ? SelectionChromeStyle.accent : SelectionChromeStyle.hudPrimary
+        ]
+        let trailingAttrs: [NSAttributedString.Key: Any] = [
+            .font: trailingFont,
+            .foregroundColor: accentLeading ? SelectionChromeStyle.hudSecondary : SelectionChromeStyle.accent
+        ]
+
+        let iconW: CGFloat = showWindowIcon ? 18 : 0
+        let lSize = (leading as NSString).size(withAttributes: leadingAttrs)
+        let tSize = trailing.map { ($0 as NSString).size(withAttributes: trailingAttrs) } ?? .zero
+        let divW: CGFloat = trailing != nil ? 13 : 0
+        let padX: CGFloat = 10
+        let padY: CGFloat = 5
+        let pillW = min(bounds.width - 16, padX * 2 + iconW + lSize.width + divW + tSize.width)
+        let pillH = max(lSize.height, tSize.height) + padY * 2
+
+        var x = rect.minX
+        var y = above ? (rect.minY - pillH - 8) : (rect.maxY + 8)
+        if above && y < 8 { y = rect.minY + 10; x = rect.minX + 10 }
+        if !above && y + pillH > bounds.height - 8 { y = rect.maxY - pillH - 10 }
+        x = min(max(8, x), max(8, bounds.width - pillW - 8))
+        y = max(8, y)
+
+        let pillRect = NSRect(x: x, y: y, width: pillW, height: pillH)
+        drawFrostedPill(in: pillRect, cornerRadius: 7)
+
+        var cursorX = pillRect.minX + padX
+        if showWindowIcon {
+            let iconRect = NSRect(x: cursorX, y: pillRect.midY - 5, width: 12, height: 10)
+            let winPath = NSBezierPath(roundedRect: iconRect, xRadius: 2, yRadius: 2)
+            SelectionChromeStyle.hudPrimary.withAlphaComponent(0.85).setStroke()
+            winPath.lineWidth = 1.1
+            winPath.stroke()
+            let bar = NSBezierPath()
+            bar.move(to: NSPoint(x: iconRect.minX + 0.5, y: iconRect.minY + 3))
+            bar.line(to: NSPoint(x: iconRect.maxX - 0.5, y: iconRect.minY + 3))
+            bar.lineWidth = 1
+            bar.stroke()
+            cursorX += iconW
+        }
+
+        (leading as NSString).draw(at: NSPoint(x: cursorX, y: pillRect.midY - lSize.height / 2), withAttributes: leadingAttrs)
+        cursorX += lSize.width
+
+        if let trailing {
+            let sepX = cursorX + 6
+            SelectionChromeStyle.hudSeparator.setFill()
+            NSBezierPath(rect: NSRect(x: sepX, y: pillRect.midY - 5.5, width: 1, height: 11)).fill()
+            cursorX += divW
+            (trailing as NSString).draw(at: NSPoint(x: cursorX, y: pillRect.midY - tSize.height / 2), withAttributes: trailingAttrs)
+        }
+    }
+
+    private func drawFrostedPill(in rect: NSRect, cornerRadius: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.set()
+        let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+        SelectionChromeStyle.hudFill.setFill()
+        path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        SelectionChromeStyle.hudBorder.setStroke()
+        let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: cornerRadius, yRadius: cornerRadius)
+        border.lineWidth = 0.75
+        border.stroke()
+    }
+
+    private func loupeRect(for cursor: NSPoint) -> NSRect {
+        let size = SelectionChromeStyle.loupeSize
+        var x = cursor.x + 20
+        var y = cursor.y + 20
+        if x + size.width > bounds.width - 12 { x = cursor.x - size.width - 20 }
+        if y + size.height > bounds.height - 68 { y = cursor.y - size.height - 20 }
+        x = min(max(12, x), max(12, bounds.width - size.width - 12))
+        y = min(max(12, y), max(12, bounds.height - size.height - 12))
+        return NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height)
+    }
+
+    private func samplePixel(at localPoint: NSPoint) -> (px: Int, py: Int, color: NSColor, hex: String)? {
+        let maxX = max(0, frozen.cgImage.width - 1)
+        let maxY = max(0, frozen.cgImage.height - 1)
+        let px = min(max(0, Int((localPoint.x * frozen.scale).rounded(.down))), maxX)
+        let py = min(max(0, Int((localPoint.y * frozen.scale).rounded(.down))), maxY)
+        guard let crop = frozen.cgImage.cropping(to: CGRect(x: px, y: py, width: 1, height: 1)) else { return nil }
+        var rgba: [UInt8] = [0, 0, 0, 255]
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let r = Int(rgba[0]), g = Int(rgba[1]), b = Int(rgba[2])
+        let color = NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+        let hex = String(format: "#%02X%02X%02X", r, g, b)
+        return (px, py, color, hex)
+    }
+
+    private func drawLoupe(at cursor: NSPoint) {
+        guard let sample = samplePixel(at: cursor) else { return }
+        let frame = loupeRect(for: cursor)
+        lastLoupeFrame = frame
+
+        drawFrostedPill(in: frame, cornerRadius: 10)
+
+        let previewRect = NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: SelectionChromeStyle.loupePreviewHeight)
+        let cols = 15
+        let rows = 9
+        let halfC = cols / 2
+        let halfR = rows / 2
+
+        NSGraphicsContext.saveGraphicsState()
+        let clipPath = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5)
+        clipPath.addClip()
+
+        // Pixel-sharp zoomed crop from frozen CGImage
+        let cellW = previewRect.width / CGFloat(cols)
+        let cellH = previewRect.height / CGFloat(rows)
+        let srcX = sample.px - halfC
+        let srcY = sample.py - halfR
+        let imgBounds = CGRect(x: 0, y: 0, width: frozen.cgImage.width, height: frozen.cgImage.height)
+        let reqRect = CGRect(x: srcX, y: srcY, width: cols, height: rows)
+        let validRect = reqRect.intersection(imgBounds)
+
+        NSColor(hex: 0x0D0F13).setFill()
+        NSBezierPath(rect: previewRect).fill()
+
+        if !validRect.isEmpty, let cropped = frozen.cgImage.cropping(to: validRect) {
+            let ctx = NSGraphicsContext.current!.cgContext
+            ctx.saveGState()
+            ctx.interpolationQuality = .none
+            let dx = (validRect.minX - CGFloat(srcX)) * cellW
+            let dy = (validRect.minY - CGFloat(srcY)) * cellH
+            let dw = validRect.width * cellW
+            let dh = validRect.height * cellH
+            // Flip locally for CGContext.draw since view is flipped
+            let dest = CGRect(x: previewRect.minX + dx, y: previewRect.minY + dy, width: dw, height: dh)
+            ctx.translateBy(x: dest.minX, y: dest.maxY)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(cropped, in: CGRect(origin: .zero, size: dest.size))
+            ctx.restoreGState()
+        }
+
+        // Subtle pixel grid
+        NSColor.white.withAlphaComponent(0.08).setStroke()
+        let grid = NSBezierPath()
+        grid.lineWidth = 0.5
+        for c in 1..<cols {
+            let x = previewRect.minX + CGFloat(c) * cellW
+            grid.move(to: NSPoint(x: x, y: previewRect.minY))
+            grid.line(to: NSPoint(x: x, y: previewRect.maxY))
+        }
+        for r in 1..<rows {
+            let y = previewRect.minY + CGFloat(r) * cellH
+            grid.move(to: NSPoint(x: previewRect.minX, y: y))
+            grid.line(to: NSPoint(x: previewRect.maxX, y: y))
+        }
+        grid.stroke()
+
+        // Center target pixel highlight
+        let centerRect = NSRect(
+            x: previewRect.minX + CGFloat(halfC) * cellW,
+            y: previewRect.minY + CGFloat(halfR) * cellH,
+            width: cellW,
+            height: cellH
+        )
+        SelectionChromeStyle.accent.setStroke()
+        let targetBox = NSBezierPath(rect: centerRect.insetBy(dx: 0.5, dy: 0.5))
+        targetBox.lineWidth = 1.5
+        targetBox.stroke()
+
+        // Footer divider
+        SelectionChromeStyle.hudBorder.setFill()
+        NSBezierPath(rect: NSRect(x: frame.minX, y: previewRect.maxY, width: frame.width, height: 0.5)).fill()
+
+        // Footer coordinates & hex
+        let coordAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
+            .foregroundColor: SelectionChromeStyle.hudPrimary
+        ]
+        let coordText = "X:\(sample.px) Y:\(sample.py)"
+        (coordText as NSString).draw(at: NSPoint(x: frame.minX + 10, y: previewRect.maxY + 6), withAttributes: coordAttrs)
+
+        let swatchRect = NSRect(x: frame.minX + 10, y: previewRect.maxY + 23, width: 9, height: 9)
+        sample.color.setFill()
+        NSBezierPath(roundedRect: swatchRect, xRadius: 2, yRadius: 2).fill()
+        NSColor.white.withAlphaComponent(0.35).setStroke()
+        let swBorder = NSBezierPath(roundedRect: swatchRect, xRadius: 2, yRadius: 2)
+        swBorder.lineWidth = 0.5
+        swBorder.stroke()
+
+        let hexText = copiedHexNotice != nil ? L("已复制") + " \(sample.hex)" : sample.hex
+        let hexAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: SelectionChromeStyle.accent
+        ]
+        (hexText as NSString).draw(at: NSPoint(x: frame.minX + 24, y: previewRect.maxY + 20.5), withAttributes: hexAttrs)
+
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawBottomHint(items: [(key: String, label: String)]) {
+        let keyAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: SelectionChromeStyle.hudPrimary
+        ]
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: SelectionChromeStyle.hudSecondary
+        ]
+
+        var itemWidths: [(keyW: CGFloat, labelW: CGFloat, keyH: CGFloat, labelH: CGFloat)] = []
+        var totalContentW: CGFloat = 0
+        let keyPadX: CGFloat = 6
+        let keyGap: CGFloat = 6
+        let itemGap: CGFloat = 14
+
+        for (idx, item) in items.enumerated() {
+            let ks = (item.key as NSString).size(withAttributes: keyAttrs)
+            let ls = (item.label as NSString).size(withAttributes: labelAttrs)
+            itemWidths.append((ks.width, ls.width, ks.height, ls.height))
+            totalContentW += (ks.width + keyPadX * 2) + keyGap + ls.width
+            if idx < items.count - 1 { totalContentW += itemGap }
+        }
+
+        let pillPadX: CGFloat = 14
+        let pillH: CGFloat = 32
+        let pillW = min(bounds.width - 24, totalContentW + pillPadX * 2)
+        let pillRect = NSRect(
+            x: (bounds.width - pillW) / 2,
+            y: bounds.height - pillH - 22,
+            width: pillW,
+            height: pillH
+        )
+        drawFrostedPill(in: pillRect, cornerRadius: pillH / 2)
+
+        var x = pillRect.minX + pillPadX
+        for (idx, item) in items.enumerated() {
+            let m = itemWidths[idx]
+            let chipW = m.keyW + keyPadX * 2
+            let chipH: CGFloat = 20
+            let chipRect = NSRect(x: x, y: pillRect.midY - chipH / 2, width: chipW, height: chipH)
+            SelectionChromeStyle.keycapFill.setFill()
+            let chipPath = NSBezierPath(roundedRect: chipRect, xRadius: 5, yRadius: 5)
+            chipPath.fill()
+            SelectionChromeStyle.keycapBorder.setStroke()
+            chipPath.lineWidth = 0.5
+            chipPath.stroke()
+
+            (item.key as NSString).draw(at: NSPoint(x: chipRect.minX + keyPadX, y: chipRect.midY - m.keyH / 2), withAttributes: keyAttrs)
+            x += chipW + keyGap
+            (item.label as NSString).draw(at: NSPoint(x: x, y: pillRect.midY - m.labelH / 2), withAttributes: labelAttrs)
+            x += m.labelW + itemGap
+        }
     }
 
     private func submitInline(_ selection: CaptureSelection) {
@@ -940,6 +1409,8 @@ final class FrozenOverlayView: NSView {
         }
         start = point
         current = point
+        cursorPoint = point
+        lockSquare = event.modifierFlags.contains(.shift)
         isDraggingArea = false
         if autoDetectWindows {
             detectedHit = hitTest(at: point)
@@ -957,11 +1428,24 @@ final class FrozenOverlayView: NSView {
         }
         guard mode == "area", let start else { return }
         current = point
+        cursorPoint = point
+        lockSquare = event.modifierFlags.contains(.shift)
         if !isDraggingArea, hypot(point.x - start.x, point.y - start.y) >= Self.dragThreshold {
             isDraggingArea = true
             detectedHit = nil
         }
         needsDisplay = true
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if isDraggingArea {
+            let next = event.modifierFlags.contains(.shift)
+            if next != lockSquare {
+                lockSquare = next
+                needsDisplay = true
+            }
+        }
+        super.flagsChanged(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -973,10 +1457,12 @@ final class FrozenOverlayView: NSView {
         guard mode == "area", let start else { return }
         let point = clampedLocalPoint(convert(event.locationInWindow, from: nil))
         current = point
+        cursorPoint = point
+        lockSquare = event.modifierFlags.contains(.shift)
         let wasClick = !isDraggingArea && hypot(point.x - start.x, point.y - start.y) < Self.dragThreshold
         if wasClick {
             let hit = autoDetectWindows ? (detectedHit ?? hitTest(at: point)) : nil
-            self.start = nil; self.current = nil; self.isDraggingArea = false
+            self.start = nil; self.current = nil; self.isDraggingArea = false; self.lockSquare = false
             if let hit, hit.globalRect.width >= 1, hit.globalRect.height >= 1 {
                 let selection = captureSelection(for: hit)
                 if inlineMode {submitInline(selection)} else {onCapture?(selection)}
@@ -986,7 +1472,7 @@ final class FrozenOverlayView: NSView {
             return
         }
         let rect = dragGlobalRect
-        self.start = nil; self.current = nil; self.isDraggingArea = false
+        self.start = nil; self.current = nil; self.isDraggingArea = false; self.lockSquare = false
         if let rect, rect.width >= Self.dragThreshold, rect.height >= Self.dragThreshold {
             let selection = CaptureSelection(rect: rect)
             if inlineMode {submitInline(selection)} else {onCapture?(selection)}

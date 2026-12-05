@@ -33,6 +33,7 @@ import Sparkle
 @MainActor final class AppDelegate:NSObject,NSApplicationDelegate {
     let model = ShotModel.shared
     var statusItem:NSStatusItem!
+    let statusPopover = MenuBarPopoverController()
     let shortcuts = ShortcutStore.shared
     lazy var settingsController = SettingsController(shortcuts:shortcuts)
     var shortcutObserver:AnyCancellable?
@@ -74,20 +75,60 @@ import Sparkle
         NSApp.mainMenu = main
     }
     func setupStatus() {
-        if statusItem == nil {statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)}
-        statusItem.button?.image = NSImage(systemSymbolName:"viewfinder",accessibilityDescription:L("轻截图"))
-        let menu = NSMenu();menu.addItem(item(L("区域截图     ⌃⇧2"),#selector(area)));menu.addItem(item(L("窗口截图     ⌃⇧3"),#selector(windowCapture)));menu.addItem(item(L("全屏截图     ⌃⇧4"),#selector(full)));menu.addItem(.separator());menu.addItem(item(L("显示编辑器"),#selector(show)));menu.addItem(item(L("检查更新…"),#selector(checkForUpdates)));menu.addItem(item(L("设置…"),#selector(settings)));menu.addItem(item(L("开始录屏（主屏，无音频）"),#selector(record)));menu.addItem(item(L("停止录屏"),#selector(stopRecord)));menu.addItem(.separator());menu.addItem(item(L("退出轻截图"),#selector(quit)));statusItem.menu = menu
-        shortcutObserver = shortcuts.$bindings.receive(on:RunLoop.main).sink { [weak self] bindings in
-            guard let self else {return}
-            for (index,action) in CaptureAction.allCases.enumerated() {
-                menu.item(at:index)?.title = action.title + "     " + (bindings[action.rawValue]?.display ?? L("未设置"))
-            }
-            if !self.shortcuts.errors.isEmpty {self.model.status = L("部分快捷键被占用，请到设置中更换。")}
+        if statusItem == nil { statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) }
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: model.recording ? "record.circle.fill" : "viewfinder", accessibilityDescription: L("轻截图"))
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        recordObserver = model.$recording.receive(on:RunLoop.main).sink { [weak self] active in
-            self?.statusItem.button?.image = NSImage(systemSymbolName:active ? "record.circle.fill" : "viewfinder",accessibilityDescription:active ? L("正在录屏，点击菜单停止") : L("轻截图"))
+        statusItem.menu = nil
+        shortcutObserver = shortcuts.$bindings.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            if !self.shortcuts.errors.isEmpty { self.model.status = L("部分快捷键被占用，请到设置中更换。") }
+        }
+        recordObserver = model.$recording.receive(on: RunLoop.main).sink { [weak self] active in
+            self?.statusItem.button?.image = NSImage(systemSymbolName: active ? "record.circle.fill" : "viewfinder", accessibilityDescription: active ? L("正在录屏，点击菜单停止") : L("轻截图"))
             self?.statusItem.button?.contentTintColor = active ? .systemRed : nil
         }
+    }
+
+    @objc func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            statusPopover.close()
+            let menu = buildContextMenu()
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+            return
+        }
+        statusPopover.toggle(
+            relativeTo: sender,
+            model: model,
+            shortcuts: shortcuts,
+            onCapture: { [weak self] mode in self?.model.capture(mode) },
+            onOpenMain: { [weak self] in self?.show() },
+            onStopRecord: { [weak self] in self?.stopRecord() },
+            onCheckUpdates: { [weak self] in self?.checkForUpdates() },
+            onOpenSettings: { [weak self] in self?.settings() },
+            onQuit: { [weak self] in self?.quit() }
+        )
+    }
+
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        if model.recording {
+            menu.addItem(item(L("停止录屏"), #selector(stopRecord)))
+            menu.addItem(.separator())
+        }
+        menu.addItem(item(L("区域截图") + "   " + shortcuts.display(.area), #selector(area)))
+        menu.addItem(item(L("窗口截图") + "   " + shortcuts.display(.window), #selector(windowCapture)))
+        menu.addItem(item(L("全屏截图") + "   " + shortcuts.display(.full), #selector(full)))
+        menu.addItem(.separator())
+        menu.addItem(item(L("设置…"), #selector(settings)))
+        menu.addItem(item(L("退出轻截图"), #selector(quit)))
+        return menu
     }
     func setupHotkeys() {
         var spec = EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
@@ -95,7 +136,7 @@ import Sparkle
             guard let event,let context else {return noErr}
             var id = EventHotKeyID();GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&id)
             let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in guard delegate.shortcuts.recording == nil,let action = CaptureAction.allCases.first(where: {$0.hotkeyID == id.id}) else {return}; delegate.model.capture(action.rawValue) };return noErr
+            Task { @MainActor in guard delegate.shortcuts.recording == nil,let action = CaptureAction.allCases.first(where: {$0.hotkeyID == id.id}) else {return}; delegate.statusPopover.close(); delegate.model.capture(action.rawValue) };return noErr
         },1,&spec,Unmanaged.passUnretained(self).toOpaque(),&handler)
         shortcuts.activate()
         if !shortcuts.errors.isEmpty {model.status = L("部分快捷键被占用，请到设置中更换。")}

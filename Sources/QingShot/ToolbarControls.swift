@@ -1,57 +1,185 @@
 import AppKit
 import SwiftUI
 
-@MainActor private final class ColorPanelTarget:NSObject {
-    var onColor:((NSColor)->Void)?
-    @objc func colorChanged(_ sender:NSColorPanel) {onColor?(sender.color)}
+@MainActor private final class ColorPanelTarget: NSObject {
+    var onColor: ((NSColor) -> Void)?
+    @objc func colorChanged(_ sender: NSColorPanel) { onColor?(sender.color) }
 }
 
-struct AnnotationColorControls:View {
-    @ObservedObject var model:ShotModel
-    var height:CGFloat = 30
-    private let presets:[UInt32] = [0xF26C4F,0xF2C94C,0x34C38F,0x3B82F6,0xA855F7]
+struct ToolbarDivider: View {
+    var height: CGFloat = 18
+    var horizontalPadding: CGFloat = 7
 
-    var body:some View {
-        HStack(spacing:6) {
-            ForEach(presets,id:\.self) {hex in colorButton(hex)}
-            MoreColorButton(model:model,height:height)
-        }.fixedSize()
+    var body: some View {
+        Rectangle()
+            .fill(Theme.borderSeparator)
+            .frame(width: 1, height: height)
+            .padding(.horizontal, horizontalPadding)
+    }
+}
+
+struct ToolbarIconButton: View {
+    let icon: String
+    let tooltip: String
+    var isActive: Bool = false
+    var isDisabled: Bool = false
+    var size: CGFloat = 30
+    var iconSize: CGFloat = 14.5
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .medium))
+                .frame(width: size, height: size)
+                .foregroundStyle(
+                    isActive
+                        ? Theme.accent
+                        : (hovering && !isDisabled ? Theme.textPrimary : Theme.textSecondary)
+                )
+                .background(
+                    isActive
+                        ? Theme.accentTint
+                        : (hovering && !isDisabled ? Theme.control : Color.clear)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .strokeBorder(isActive ? Theme.accentRing : Color.clear, lineWidth: 0.5)
+                )
+                .opacity(isDisabled ? 0.34 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .help(tooltip)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+struct AnnotationToolGroup: View {
+    @ObservedObject var model: ShotModel
+    var buttonSize: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(MarkTool.allCases.enumerated()), id: \.element.id) { index, tool in
+                ToolbarIconButton(
+                    icon: tool.icon,
+                    tooltip: "\(tool.label) (\(index + 1))",
+                    isActive: model.tool == tool,
+                    size: buttonSize,
+                    iconSize: tool == .text ? 14 : 14.5
+                ) {
+                    model.tool = tool
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
+struct AnnotationColorControls: View {
+    @ObservedObject var model: ShotModel
+    var height: CGFloat = 30
+    private let presets = Theme.annotationPresets
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(presets, id: \.self) { hex in
+                colorButton(hex)
+            }
+            MoreColorButton(model: model, height: height, isCustomSelected: !matchesAnyPreset)
+        }
+        .padding(.horizontal, 2)
+        .fixedSize()
     }
 
-    private func colorButton(_ hex:UInt32) -> some View {
-        let color = NSColor(hex:hex)
-        let selected = matches(color)
-        return Button {model.color = Color(nsColor:color)} label: {
+    private var matchesAnyPreset: Bool {
+        presets.contains { matches(NSColor(hex: $0)) }
+    }
+
+    private func colorButton(_ hex: UInt32) -> some View {
+        let nsColor = NSColor(hex: hex)
+        let swiftColor = Color(nsColor: nsColor)
+        let selected = matches(nsColor)
+        return Button {
+            model.color = swiftColor
+        } label: {
             ZStack {
-                Circle().stroke(selected ? accent : Color.clear,lineWidth:2).frame(width:18,height:18)
-                Circle().fill(Color(nsColor:color)).frame(width:14,height:14)
-                    .overlay(Circle().stroke(Color.primary.opacity(0.18),lineWidth:0.5))
-            }.frame(width:20,height:height)
-        }.buttonStyle(.plain).help(L("颜色"))
+                if selected {
+                    Circle()
+                        .stroke(swiftColor, lineWidth: 1.5)
+                        .frame(width: 20, height: 20)
+                    Circle()
+                        .stroke(Theme.hudSolid, lineWidth: 2)
+                        .frame(width: 17, height: 17)
+                }
+                Circle()
+                    .fill(swiftColor)
+                    .frame(width: 14, height: 14)
+                    .overlay(Circle().stroke(Color.black.opacity(0.18), lineWidth: 0.5))
+            }
+            .frame(width: 20, height: height)
+        }
+        .buttonStyle(.plain)
+        .help(L("颜色"))
     }
 
-    private func matches(_ color:NSColor) -> Bool {
-        guard let a = NSColor(model.color).usingColorSpace(.deviceRGB),let b = color.usingColorSpace(.deviceRGB) else {return false}
-        return abs(a.redComponent-b.redComponent) < 0.01 && abs(a.greenComponent-b.greenComponent) < 0.01 && abs(a.blueComponent-b.blueComponent) < 0.01
+    private func matches(_ color: NSColor) -> Bool {
+        guard let a = NSColor(model.color).usingColorSpace(.deviceRGB),
+              let b = color.usingColorSpace(.deviceRGB) else { return false }
+        return abs(a.redComponent - b.redComponent) < 0.02
+            && abs(a.greenComponent - b.greenComponent) < 0.02
+            && abs(a.blueComponent - b.blueComponent) < 0.02
     }
 }
 
-struct MoreColorButton:View {
-    @ObservedObject var model:ShotModel
-    var height:CGFloat = 30
+struct MoreColorButton: View {
+    @ObservedObject var model: ShotModel
+    var height: CGFloat = 30
+    var isCustomSelected: Bool = false
     @State private var target = ColorPanelTarget()
 
-    var body:some View {
-        Button(action:openPanel) {
+    var body: some View {
+        Button(action: openPanel) {
             ZStack {
-                Circle().fill(AngularGradient(colors:[.red,.orange,.yellow,.green,.blue,.purple,.red],center:.center)).frame(width:14,height:14)
-                Image(systemName:"plus").font(.system(size:6,weight:.bold)).foregroundStyle(.white)
-            }.frame(width:20,height:height)
-        }.buttonStyle(.plain).help(L("更多颜色"))
+                if isCustomSelected {
+                    Circle()
+                        .stroke(model.color, lineWidth: 1.5)
+                        .frame(width: 21, height: 21)
+                    Circle()
+                        .stroke(Theme.hudSolid, lineWidth: 2)
+                        .frame(width: 18, height: 18)
+                }
+                Circle()
+                    .fill(AngularGradient(
+                        colors: [
+                            Color(nsColor: NSColor(hex: 0xFF4D4F)),
+                            Color(nsColor: NSColor(hex: 0xF5A623)),
+                            Color(nsColor: NSColor(hex: 0x18B87A)),
+                            Color(nsColor: NSColor(hex: 0x2F80ED)),
+                            Color(nsColor: NSColor(hex: 0x9B51E0)),
+                            Color(nsColor: NSColor(hex: 0xFF4D4F))
+                        ],
+                        center: .center
+                    ))
+                    .frame(width: 15, height: 15)
+                    .overlay(Circle().stroke(Color.black.opacity(0.18), lineWidth: 0.5))
+                Image(systemName: "plus")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.35), radius: 0.5)
+            }
+            .frame(width: 21, height: height)
+        }
+        .buttonStyle(.plain)
+        .help(L("更多颜色"))
     }
 
     private func openPanel() {
-        target.onColor = {model.color = Color(nsColor:$0)}
+        target.onColor = { model.color = Color(nsColor: $0) }
         let panel = NSColorPanel.shared
         panel.setTarget(target)
         panel.setAction(#selector(ColorPanelTarget.colorChanged(_:)))
@@ -61,26 +189,93 @@ struct MoreColorButton:View {
     }
 }
 
-struct AnnotationWidthControls:View {
-    @ObservedObject var model:ShotModel
-    var buttonWidth:CGFloat = 30
-    var buttonHeight:CGFloat = 30
-    private let widths:[(CGFloat,String)] = [(3,L("细")),(5,L("中")),(9,L("粗"))]
+struct AnnotationWidthControls: View {
+    @ObservedObject var model: ShotModel
+    var buttonWidth: CGFloat = 26
+    var buttonHeight: CGFloat = 30
+    private let widths: [(value: CGFloat, dot: CGFloat, label: String)] = [
+        (3, 4, L("细")),
+        (5, 7, L("中")),
+        (9, 10, L("粗"))
+    ]
 
-    var body:some View {
-        HStack(spacing:2) {
-            ForEach(widths,id:\.0) {width,label in widthButton(width,label)}
-        }.fixedSize()
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(widths, id: \.value) { item in
+                widthButton(item.value, dot: item.dot, label: item.label)
+            }
+        }
+        .fixedSize()
     }
 
-    private func widthButton(_ width:CGFloat,_ label:String) -> some View {
-        let selected = abs(model.lineWidth-width) < 0.1
-        return Button {model.lineWidth = width} label: {
-            Capsule().fill(selected ? accent : Color.secondary)
-                .frame(width:16,height:max(2,width*0.7))
-                .frame(width:buttonWidth,height:buttonHeight)
-                .background(selected ? accent.opacity(0.13) : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius:7))
-        }.buttonStyle(.plain).help(label)
+    private func widthButton(_ width: CGFloat, dot: CGFloat, label: String) -> some View {
+        let selected = abs(model.lineWidth - width) < 0.1
+        return WidthDotButton(
+            dotSize: dot,
+            selected: selected,
+            buttonWidth: buttonWidth,
+            buttonHeight: buttonHeight,
+            tooltip: label
+        ) {
+            model.lineWidth = width
+        }
+    }
+}
+
+private struct WidthDotButton: View {
+    let dotSize: CGFloat
+    let selected: Bool
+    let buttonWidth: CGFloat
+    let buttonHeight: CGFloat
+    let tooltip: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(selected ? Theme.accent : (hovering ? Theme.textPrimary : Theme.textSecondary))
+                .frame(width: dotSize, height: dotSize)
+                .frame(width: buttonWidth, height: buttonHeight)
+                .background(selected ? Theme.accentTint : (hovering ? Theme.control : Color.clear))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .strokeBorder(selected ? Theme.accentRing : Color.clear, lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+struct AnnotationUndoGroup: View {
+    @ObservedObject var model: ShotModel
+    var buttonSize: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ToolbarIconButton(
+                icon: "arrow.uturn.backward",
+                tooltip: L("撤销 ⌘Z"),
+                isDisabled: model.undoStack.isEmpty,
+                size: buttonSize,
+                iconSize: 13.5
+            ) {
+                model.undo()
+            }
+            ToolbarIconButton(
+                icon: "arrow.uturn.forward",
+                tooltip: L("重做 ⇧⌘Z"),
+                isDisabled: model.redoStack.isEmpty,
+                size: buttonSize,
+                iconSize: 13.5
+            ) {
+                model.redo()
+            }
+        }
+        .fixedSize()
     }
 }
