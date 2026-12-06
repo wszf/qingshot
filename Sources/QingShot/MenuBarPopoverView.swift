@@ -14,6 +14,7 @@ final class MenuBarPopoverPanel: NSPanel {
     private var panel: MenuBarPopoverPanel?
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var windowKeyObserver: NSObjectProtocol?
     private weak var anchorButton: NSStatusBarButton?
 
     var isShown: Bool { panel?.isVisible == true }
@@ -184,11 +185,25 @@ final class MenuBarPopoverPanel: NSPanel {
             self.close()
             return event
         }
+        windowKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let becomingKey = notification.object as? NSWindow
+            Task { @MainActor in
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                if becomingKey !== panel {
+                    self.close()
+                }
+            }
+        }
     }
 
     private func removeMonitors() {
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor); self.globalMonitor = nil }
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
+        if let windowKeyObserver { NotificationCenter.default.removeObserver(windowKeyObserver); self.windowKeyObserver = nil }
     }
 }
 

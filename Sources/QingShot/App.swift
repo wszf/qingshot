@@ -63,7 +63,7 @@ import Sparkle
         if CommandLine.arguments.contains("--demo") {model.demo()}
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {false}
-    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool {model.showWindow();return true}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool {statusPopover.close();model.showWindow();return true}
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if model.recording || model.recordStarting {model.alert(L("请先停止录屏"),L("录屏文件完成保存后再退出轻截图。"));return .terminateCancel}
         model.captureSession?.cancel()
@@ -191,26 +191,26 @@ import Sparkle
         shortcuts.activate()
         if !shortcuts.errors.isEmpty {model.status = L("部分快捷键被占用，请到设置中更换。")}
     }
-    @objc func settings() {settingsController.show()}
-    @objc func checkForUpdates() {UpdateManager.shared.checkForUpdates()}
+    @objc func settings() {statusPopover.close();settingsController.show()}
+    @objc func checkForUpdates() {statusPopover.close();UpdateManager.shared.checkForUpdates()}
 
-    @objc func about() {let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.0";model.alert(L("轻截图 QingShot") + " \(version)",L("原生 macOS 截图工具\n截图 · 标注 · 文字识别 · 美化 · 拼接 · 录屏\n截图与识别均在本机处理。\nQingShot Self-Signed 签名开发预览版，未进行 Apple 公证。"))}
-    @objc func quit() {NSApp.terminate(nil)}
-    @objc func area() {model.capture("area")}
-    @objc func windowCapture() {model.capture("window")}
-    @objc func full() {model.capture("full")}
-    @objc func show() {model.showWindow()}
-    @objc func openImage() {model.openImage()}
-    @objc func save() {model.save()}
+    @objc func about() {statusPopover.close();let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.0";model.alert(L("轻截图 QingShot") + " \(version)",L("原生 macOS 截图工具\n截图 · 标注 · 文字识别 · 美化 · 拼接 · 录屏\n截图与识别均在本机处理。\nQingShot Self-Signed 签名开发预览版，未进行 Apple 公证。"))}
+    @objc func quit() {statusPopover.close();NSApp.terminate(nil)}
+    @objc func area() {statusPopover.close();model.capture("area")}
+    @objc func windowCapture() {statusPopover.close();model.capture("window")}
+    @objc func full() {statusPopover.close();model.capture("full")}
+    @objc func show() {statusPopover.close();model.showWindow()}
+    @objc func openImage() {statusPopover.close();model.openImage()}
+    @objc func save() {statusPopover.close();model.save()}
     @objc func copyImage() {if let text = NSApp.keyWindow?.firstResponder as? NSTextView {text.copy(nil)} else {model.copy()}}
     @objc func paste() {if let text = NSApp.keyWindow?.firstResponder as? NSTextView {text.paste(nil)} else {model.paste()}}
     @objc func undo() {model.undo()}
     @objc func redoAction() {model.redo()}
-    @objc func scrollStitch() {model.startScrollStitch()}
-    @objc func stitch() {model.stitch()}
-    @objc func pin() {model.pin()}
-    @objc func demo() {model.demo()}
-    @objc func record() {model.startRecording()}
-    @objc func stopRecord() {model.stopRecording()}
+    @objc func scrollStitch() {statusPopover.close();model.startScrollStitch()}
+    @objc func stitch() {statusPopover.close();model.stitch()}
+    @objc func pin() {statusPopover.close();model.pin()}
+    @objc func demo() {statusPopover.close();model.demo()}
+    @objc func record() {statusPopover.close();model.startRecording()}
+    @objc func stopRecord() {statusPopover.close();model.stopRecording()}
     @objc func closeWindow() {NSApp.keyWindow?.performClose(nil)}
 }

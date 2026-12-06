@@ -375,6 +375,11 @@ import Vision
         check(PreferencesStore(defaults:recDefaults).recordingDirectoryPath == FileManager.default.temporaryDirectory.path,"Custom recording directory persists")
         PreferencesStore.resetStoredPreferences(in:recDefaults)
         check(PreferencesStore(defaults:recDefaults).recordingDirectoryPath.isEmpty,"Reset stored preferences restores default recording directory")
+        let popoverCtrl = MenuBarPopoverController()
+        check(!popoverCtrl.isShown,"MenuBarPopoverController starts closed")
+        popoverCtrl.close()
+        popoverCtrl.close()
+        check(!popoverCtrl.isShown,"MenuBarPopoverController close is idempotent")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)
