@@ -172,8 +172,10 @@ final class CarbonHotkeys: HotkeyRegistering {
 @MainActor final class SettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     let shortcuts: ShortcutStore
+    let navigation = SettingsNavigation(initialTab: .general)
     init(shortcuts: ShortcutStore) { self.shortcuts = shortcuts }
-    func show() {
+    func show(tab: SettingsTab? = nil) {
+        if let tab { navigation.selectedTab = tab }
         if window == nil {
             let w = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 820, height: 674),
@@ -187,7 +189,7 @@ final class CarbonHotkeys: HotkeyRegistering {
             w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
             w.delegate = self
-            w.contentView = NSHostingView(rootView: SettingsShellView(store: shortcuts))
+            w.contentView = NSHostingView(rootView: SettingsShellView(store: shortcuts, navigation: navigation))
             w.center()
             window = w
         }

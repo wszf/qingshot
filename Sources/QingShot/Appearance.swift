@@ -133,6 +133,8 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         defaults.removeObject(forKey: WindowDetection.defaultsKey)
         defaults.removeObject(forKey: OCRLanguage.defaultsKey)
         defaults.removeObject(forKey: recordingDirectoryKey)
+        defaults.removeObject(forKey: WatermarkStore.defaultsKey)
+        defaults.removeObject(forKey: WatermarkStore.hintSeenKey)
     }
 
     @discardableResult
@@ -140,7 +142,8 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         shortcuts: ShortcutStore,
         appearance: AppearanceStore,
         language: LanguageStore,
-        updates: UpdateManager
+        updates: UpdateManager,
+        watermark: WatermarkStore
     ) -> Bool {
         appearance.selection = .system
         language.selection = .system
@@ -148,6 +151,7 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         autoDetectWindows = true
         ocrLanguage = .auto
         recordingDirectoryPath = ""
+        watermark.resetToDefaults()
         updates.setAutomaticChecks(true)
         return shortcuts.restoreDefaults()
     }

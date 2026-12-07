@@ -460,3 +460,244 @@ enum WatermarkRenderer {
         cgCtx.restoreGState()
     }
 }
+
+// MARK: - Persistence & Logo File Management
+
+enum WatermarkLogoError: LocalizedError {
+    case fileTooLarge
+    case unreadableImage
+    case copyFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .fileTooLarge:
+            return L("Logo 图片体积超过 20 MB，请选择更小的图片。")
+        case .unreadableImage:
+            return L("无法读取该图片或 PDF 文件，请选择有效的 PNG、JPG 或 PDF。")
+        case .copyFailed(let msg):
+            return L("导入 Logo 失败：{0}", msg)
+        }
+    }
+}
+
+@MainActor final class WatermarkStore: ObservableObject {
+    static let shared = WatermarkStore()
+    nonisolated static let defaultsKey = "watermark.v1"
+    nonisolated static let hintSeenKey = "watermark.hintSeen.v1"
+    nonisolated static let maxLogoBytes: Int64 = 20 * 1024 * 1024
+
+    nonisolated static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QingShot/Watermark", isDirectory: true)
+    }
+
+    private let defaults: UserDefaults
+    let baseDirectory: URL
+    private var suppressPersist = false
+
+    @Published var settings: WatermarkSettings {
+        didSet {
+            guard !suppressPersist else { return }
+            persist()
+            if settings.hasText || cachedLogo != nil {
+                markHintSeen()
+            }
+        }
+    }
+    @Published private(set) var cachedLogo: NSImage?
+    @Published private(set) var logoMissing: Bool = false
+    @Published var hintSeen: Bool {
+        didSet {
+            guard !suppressPersist else { return }
+            defaults.set(hintSeen, forKey: Self.hintSeenKey)
+        }
+    }
+
+    var isEffectivelyEmpty: Bool {
+        settings.isEffectivelyEmpty(hasAvailableLogo: cachedLogo != nil)
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        baseDirectory: URL = WatermarkStore.defaultDirectory
+    ) {
+        self.defaults = defaults
+        self.baseDirectory = baseDirectory
+        self.suppressPersist = true
+        if let data = defaults.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder().decode(WatermarkSettings.self, from: data) {
+            self.settings = decoded
+        } else {
+            self.settings = .defaultValue
+        }
+        self.hintSeen = defaults.bool(forKey: Self.hintSeenKey)
+        self.suppressPersist = false
+        reloadLogo()
+    }
+
+    func markHintSeen() {
+        if !hintSeen {
+            hintSeen = true
+        }
+    }
+
+    func reloadLogo() {
+        guard let fileName = settings.logoFileName, !fileName.isEmpty else {
+            cachedLogo = nil
+            logoMissing = false
+            return
+        }
+        let url = baseDirectory.appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: url.path),
+              let img = NSImage(contentsOf: url),
+              img.pixelSize.width >= 1,
+              img.pixelSize.height >= 1 else {
+            cachedLogo = nil
+            logoMissing = true
+            return
+        }
+        cachedLogo = img
+        logoMissing = false
+    }
+
+    func importLogo(from sourceURL: URL) throws {
+        let fm = FileManager.default
+        let vals = try? sourceURL.resourceValues(forKeys: [.fileSizeKey])
+        if let fileSize = vals?.fileSize, Int64(fileSize) > Self.maxLogoBytes {
+            throw WatermarkLogoError.fileTooLarge
+        }
+
+        do {
+            try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw WatermarkLogoError.copyFailed(error.localizedDescription)
+        }
+
+        let ext = sourceURL.pathExtension.lowercased()
+        let targetFileName: String
+        let finalImage: NSImage
+
+        if ext == "pdf" {
+            guard let rasterized = rasterizePDF(at: sourceURL, maxEdge: 1536),
+                  let pngData = rasterized.png else {
+                throw WatermarkLogoError.unreadableImage
+            }
+            targetFileName = "logo.png"
+            let dst = baseDirectory.appendingPathComponent(targetFileName)
+            removeStoredLogoFiles()
+            do {
+                try pngData.write(to: dst, options: .atomic)
+            } catch {
+                throw WatermarkLogoError.copyFailed(error.localizedDescription)
+            }
+            finalImage = rasterized
+        } else {
+            guard let loaded = NSImage(contentsOf: sourceURL),
+                  loaded.pixelSize.width >= 1,
+                  loaded.pixelSize.height >= 1 else {
+                throw WatermarkLogoError.unreadableImage
+            }
+            let safeExt = ["png", "jpg", "jpeg", "tiff", "heic"].contains(ext) ? ext : "png"
+            targetFileName = "logo.\(safeExt)"
+            let dst = baseDirectory.appendingPathComponent(targetFileName)
+            removeStoredLogoFiles()
+            do {
+                try fm.copyItem(at: sourceURL, to: dst)
+            } catch {
+                throw WatermarkLogoError.copyFailed(error.localizedDescription)
+            }
+            finalImage = NSImage(contentsOf: dst) ?? loaded
+        }
+
+        cachedLogo = finalImage
+        logoMissing = false
+        settings.logoFileName = targetFileName
+        markHintSeen()
+    }
+
+    func removeLogo() {
+        removeStoredLogoFiles()
+        cachedLogo = nil
+        logoMissing = false
+        settings.logoFileName = nil
+    }
+
+    func resetToDefaults() {
+        removeStoredLogoFiles()
+        cachedLogo = nil
+        logoMissing = false
+        suppressPersist = true
+        settings = .defaultValue
+        hintSeen = false
+        suppressPersist = false
+        defaults.removeObject(forKey: Self.defaultsKey)
+        defaults.removeObject(forKey: Self.hintSeenKey)
+    }
+
+    func applyUnifiedSize(_ newFontScale: Double) {
+        let clampedFont = min(0.12, max(0.015, newFontScale))
+        var next = settings
+        next.fontScale = clampedFont
+        next.logoScale = min(0.50, max(0.04, clampedFont * 4.0))
+        settings = next
+    }
+
+    func insertToken(_ token: String) {
+        if settings.text.isEmpty || settings.text.hasSuffix(" ") || settings.text.hasSuffix("\n") {
+            settings.text += token
+        } else {
+            settings.text += " \(token)"
+        }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(settings) {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    private func removeStoredLogoFiles() {
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix("logo.") {
+                try? fm.removeItem(at: file)
+            }
+        }
+    }
+
+    private func rasterizePDF(at url: URL, maxEdge: CGFloat) -> NSImage? {
+        guard let doc = PDFDocument(url: url), let page = doc.page(at: 0) else { return nil }
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let scale = maxEdge / max(bounds.width, bounds.height)
+        let targetW = max(1, Int((bounds.width * scale).rounded()))
+        let targetH = max(1, Int((bounds.height * scale).rounded()))
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetW,
+            pixelsHigh: targetH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let rep else { return nil }
+        rep.size = CGSize(width: targetW, height: targetH)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.clear(CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            ctx.scaleBy(x: CGFloat(targetW) / bounds.width, y: CGFloat(targetH) / bounds.height)
+            ctx.translateBy(x: -bounds.minX, y: -bounds.minY)
+            page.draw(with: .mediaBox, to: ctx)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: rep.size)
+        img.addRepresentation(rep)
+        return img
+    }
+}
+

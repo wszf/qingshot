@@ -2,11 +2,12 @@ import AppKit
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, shortcuts, appearance, updates
+    case general, watermark, shortcuts, appearance, updates
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return L("通用与编辑")
+        case .watermark: return L("水印")
         case .shortcuts: return L("快捷键")
         case .appearance: return L("外观")
         case .updates: return L("软件更新")
@@ -15,11 +16,17 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: return "gearshape"
+        case .watermark: return "drop.halffull"
         case .shortcuts: return "keyboard"
         case .appearance: return "circle.lefthalf.filled"
         case .updates: return "arrow.clockwise"
         }
     }
+}
+
+@MainActor final class SettingsNavigation: ObservableObject {
+    @Published var selectedTab: SettingsTab
+    init(initialTab: SettingsTab = .general) { self.selectedTab = initialTab }
 }
 
 struct SettingsShellView: View {
@@ -28,11 +35,18 @@ struct SettingsShellView: View {
     @ObservedObject var updates = UpdateManager.shared
     @ObservedObject var appearance = AppearanceStore.shared
     @ObservedObject var prefs = PreferencesStore.shared
-    @State private var selectedTab: SettingsTab
+    @ObservedObject var watermarkStore: WatermarkStore
+    @ObservedObject var nav: SettingsNavigation
 
-    init(store: ShortcutStore, initialTab: SettingsTab = .general) {
+    init(
+        store: ShortcutStore,
+        watermarkStore: WatermarkStore? = nil,
+        navigation: SettingsNavigation? = nil,
+        initialTab: SettingsTab = .general
+    ) {
         self.store = store
-        self._selectedTab = State(initialValue: initialTab)
+        self.watermarkStore = watermarkStore ?? .shared
+        self.nav = navigation ?? SettingsNavigation(initialTab: initialTab)
     }
 
     private var activeShortcutCount: Int {
@@ -55,7 +69,7 @@ struct SettingsShellView: View {
         .frame(width: 820, height: 674)
         .tint(Theme.accent)
         .environment(\.locale, Locale(identifier: Localization.languageCode()))
-        .onChange(of: selectedTab) { _, tab in
+        .onChange(of: nav.selectedTab) { _, tab in
             if tab != .shortcuts { store.cancelRecording() }
         }
     }
@@ -94,7 +108,7 @@ struct SettingsShellView: View {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L("恢复全部默认设置？")
-        alert.informativeText = L("将把全局快捷键、外观主题、界面语言、截图后编辑方式、窗口自动识别、OCR 语言及自动检查更新恢复为默认值。已保存的最近截图不会被删除。")
+        alert.informativeText = L("将把全局快捷键、外观主题、界面语言、截图后编辑方式、窗口自动识别、OCR 语言、水印设置（含本地 Logo 副本）及自动检查更新恢复为默认值。已保存的最近截图不会被删除。")
         alert.addButton(withTitle: L("恢复默认"))
         alert.addButton(withTitle: L("取消"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -102,7 +116,8 @@ struct SettingsShellView: View {
             shortcuts: store,
             appearance: appearance,
             language: languageStore,
-            updates: updates
+            updates: updates,
+            watermark: watermarkStore
         )
         if !shortcutsRestored {
             let notice = NSAlert()
@@ -144,10 +159,10 @@ struct SettingsShellView: View {
                 ForEach(SettingsTab.allCases) { tab in
                     SidebarTabItem(
                         tab: tab,
-                        selected: selectedTab == tab,
+                        selected: nav.selectedTab == tab,
                         badge: tab == .shortcuts ? "\(activeShortcutCount)" : nil
                     ) {
-                        selectedTab = tab
+                        nav.selectedTab = tab
                     }
                 }
             }
@@ -156,7 +171,7 @@ struct SettingsShellView: View {
             Spacer()
 
             Text(
-                selectedTab == .shortcuts
+                nav.selectedTab == .shortcuts
                     ? L("全局快捷键由 Carbon API 注册，关闭主窗口后依然随时响应。")
                     : L("所有设置自动保存并即时生效，截图与 OCR 均在本机处理。")
             )
@@ -173,15 +188,247 @@ struct SettingsShellView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        switch selectedTab {
+        switch nav.selectedTab {
         case .general:
             generalTab
+        case .watermark:
+            watermarkTab
         case .shortcuts:
             shortcutsTab
         case .appearance:
             appearanceTab
         case .updates:
             updatesTab
+        }
+    }
+
+    // MARK: - Tab: Watermark
+
+    private var watermarkTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                pageHeader(title: L("水印"), trailing: L("自动保存 · 即时生效"))
+
+                SettingsCard {
+                    WatermarkPreviewBox(
+                        settings: watermarkStore.settings,
+                        logo: watermarkStore.cachedLogo
+                    )
+                    .padding(12)
+                }
+
+                sectionLabel(L("自动添加"))
+                SettingsCard {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("复制 / 保存 / 贴图 / 拖出时自动添加水印"))
+                                .font(Theme.Typography.bodyMedium)
+                                .foregroundStyle(Theme.textPrimary)
+                            Text(L("未设置文字或 Logo 时不会添加任何内容；不影响最近截图原图、OCR 与录屏。"))
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $watermarkStore.settings.autoApply)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                }
+
+                sectionLabel(L("内容"))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(L("水印文字"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Spacer()
+                                WatermarkDateMenuButton { token in
+                                    watermarkStore.insertToken(token)
+                                }
+                            }
+                            ZStack(alignment: .topLeading) {
+                                TextEditor(text: $watermarkStore.settings.text)
+                                    .font(.system(size: 12.5))
+                                    .scrollContentBackground(.hidden)
+                                    .padding(6)
+                                    .frame(height: 54)
+                                    .background(Theme.cardSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+                                    )
+                                if watermarkStore.settings.text.isEmpty {
+                                    Text(L("例如：内部资料 · {date}"))
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(Theme.textTertiary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 8)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            Text(L("支持多行，导出时自动替换 {date}、{time}、{datetime}。"))
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+
+                        cardDivider
+
+                        WatermarkLogoControls(store: watermarkStore, compact: false)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                    }
+                }
+
+                sectionLabel(L("位置与样式"))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 12) {
+                            Text(L("布局模式"))
+                                .font(Theme.Typography.bodyMedium)
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Picker("", selection: $watermarkStore.settings.mode) {
+                                ForEach(WatermarkMode.allCases) { m in
+                                    Text(m.title).tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 170)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        cardDivider
+
+                        if watermarkStore.settings.mode == .single {
+                            HStack(alignment: .center, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(L("位置与边距"))
+                                        .font(Theme.Typography.bodyMedium)
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(L("按最终画布边缘定位（含背景留白）"))
+                                        .font(Theme.Typography.caption)
+                                        .foregroundStyle(Theme.textSecondary)
+                                }
+                                Spacer()
+                                WatermarkNineGridPicker(position: $watermarkStore.settings.position, compact: false)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(L("边距")).font(.system(size: 11.5)).foregroundStyle(Theme.textSecondary)
+                                        Spacer()
+                                        Text(verbatim: "\(Int((watermarkStore.settings.margin * 100).rounded()))%")
+                                            .font(Theme.Typography.mono(11, weight: .medium))
+                                            .foregroundStyle(Theme.textTertiary)
+                                    }
+                                    Slider(value: $watermarkStore.settings.margin, in: 0.0...0.15, step: 0.005)
+                                        .controlSize(.small)
+                                        .frame(width: 124)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                        } else {
+                            HStack(spacing: 20) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(L("倾斜角度")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                                        Spacer()
+                                        Text(verbatim: "\(Int(watermarkStore.settings.tileAngle.rounded()))°")
+                                            .font(Theme.Typography.mono(11, weight: .medium))
+                                            .foregroundStyle(Theme.textTertiary)
+                                    }
+                                    Slider(value: $watermarkStore.settings.tileAngle, in: -80...80, step: 5)
+                                        .controlSize(.small)
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(L("平铺间距")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                                        Spacer()
+                                        Text(verbatim: String(format: "%.1f×", watermarkStore.settings.tileSpacing))
+                                            .font(Theme.Typography.mono(11, weight: .medium))
+                                            .foregroundStyle(Theme.textTertiary)
+                                    }
+                                    Slider(value: $watermarkStore.settings.tileSpacing, in: 0.3...4.0, step: 0.1)
+                                        .controlSize(.small)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                        }
+
+                        cardDivider
+
+                        HStack(spacing: 20) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(L("不透明度")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                                    Spacer()
+                                    Text(verbatim: "\(Int((watermarkStore.settings.opacity * 100).rounded()))%")
+                                        .font(Theme.Typography.mono(11, weight: .medium))
+                                        .foregroundStyle(Theme.textTertiary)
+                                }
+                                Slider(value: $watermarkStore.settings.opacity, in: 0.05...1.0, step: 0.05)
+                                    .controlSize(.small)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(L("大小")).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                                    Spacer()
+                                    Text(verbatim: String(format: "%.1f%%", watermarkStore.settings.fontScale * 100))
+                                        .font(Theme.Typography.mono(11, weight: .medium))
+                                        .foregroundStyle(Theme.textTertiary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { watermarkStore.settings.fontScale },
+                                        set: { watermarkStore.applyUnifiedSize($0) }
+                                    ),
+                                    in: 0.015...0.12,
+                                    step: 0.005
+                                )
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        cardDivider
+
+                        HStack(spacing: 16) {
+                            Text(L("文字颜色"))
+                                .font(Theme.Typography.bodyMedium)
+                                .foregroundStyle(Theme.textPrimary)
+                            WatermarkColorPickerRow(colorHex: $watermarkStore.settings.colorHex)
+                            Spacer()
+                            Toggle(L("轻阴影"), isOn: $watermarkStore.settings.shadow)
+                                .toggleStyle(.switch)
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                    }
+                }
+
+                HStack {
+                    Button {
+                        watermarkStore.resetToDefaults()
+                    } label: {
+                        Text(L("恢复水印默认"))
+                    }
+                    .buttonStyle(GhostButtonStyle(height: 28, horizontalPadding: 11, fontSize: 12))
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 18)
         }
     }
 

@@ -485,6 +485,41 @@ import Vision
         let paddedWithWM = Renderer.render(solidCanvas, marks: [], backdrop: .ink, padding: 80, watermark: paddedWM)
         let padBottomBand = CGRect(x: 380, y: paddedBase.pixelSize.height - 75, width: 175, height: 70)
         check(regionHasDiff(paddedBase, paddedWithWM, rect: padBottomBand) > 5, "Watermark renders over full canvas including backdrop padding")
+        // Watermark Stage 2: WatermarkStore persistence, Logo copy & source-delete resilience, and resetStoredPreferences
+        let wmSuite = "qingshot.watermark-store.self-test"
+        let wmDefaults = UserDefaults(suiteName: wmSuite)!
+        wmDefaults.removePersistentDomain(forName: wmSuite)
+        let wmTempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-wm-test-\(UUID().uuidString)", isDirectory: true)
+        let wmBaseDir = wmTempRoot.appendingPathComponent("Watermark", isDirectory: true)
+        let wmSourceLogo = wmTempRoot.appendingPathComponent("source-logo.png")
+        defer {
+            try? FileManager.default.removeItem(at: wmTempRoot)
+            wmDefaults.removePersistentDomain(forName: wmSuite)
+        }
+        try? FileManager.default.createDirectory(at: wmTempRoot, withIntermediateDirectories: true)
+        try? sampleLogo.png?.write(to: wmSourceLogo, options: .atomic)
+        let wmStore = WatermarkStore(defaults: wmDefaults, baseDirectory: wmBaseDir)
+        wmStore.settings.text = "Team Internal"
+        wmStore.settings.mode = .tiled
+        try? wmStore.importLogo(from: wmSourceLogo)
+        check(wmStore.cachedLogo != nil && !wmStore.logoMissing && wmStore.settings.logoFileName == "logo.png" && wmStore.hintSeen == true, "WatermarkStore imports logo copy and marks hintSeen")
+        try? FileManager.default.removeItem(at: wmSourceLogo)
+        let reloadedWMStore = WatermarkStore(defaults: wmDefaults, baseDirectory: wmBaseDir)
+        check(reloadedWMStore.settings.text == "Team Internal" && reloadedWMStore.settings.mode == .tiled && reloadedWMStore.cachedLogo != nil && !reloadedWMStore.logoMissing, "WatermarkStore keeps logo readable after original source file is deleted")
+        // Simulate missing/corrupt stored logo copy
+        if let name = reloadedWMStore.settings.logoFileName {
+            try? FileManager.default.removeItem(at: wmBaseDir.appendingPathComponent(name))
+        }
+        reloadedWMStore.reloadLogo()
+        check(reloadedWMStore.logoMissing == true && reloadedWMStore.cachedLogo == nil, "WatermarkStore flags missing logo file gracefully")
+        reloadedWMStore.settings.text = ""
+        check(reloadedWMStore.isEffectivelyEmpty == true, "WatermarkStore with missing logo and empty text is effectively empty")
+        // Reset stored preferences clears watermark keys
+        reloadedWMStore.settings.text = "Keep Me"
+        reloadedWMStore.hintSeen = true
+        PreferencesStore.resetStoredPreferences(in: wmDefaults)
+        let afterResetWM = WatermarkStore(defaults: wmDefaults, baseDirectory: wmBaseDir)
+        check(afterResetWM.settings == .defaultValue && afterResetWM.hintSeen == false, "PreferencesStore.resetStoredPreferences clears watermark settings and hint flag")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)
