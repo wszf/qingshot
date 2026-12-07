@@ -380,6 +380,111 @@ import Vision
         popoverCtrl.close()
         popoverCtrl.close()
         check(!popoverCtrl.isShown,"MenuBarPopoverController close is idempotent")
+        // Watermark Stage 1: Tokens, defaults, Codable, pure geometry, and rendering smoke tests
+        let fixedTZ = TimeZone(secondsFromGMT: 8 * 3600)!
+        var fixedComps = DateComponents()
+        fixedComps.year = 2026; fixedComps.month = 12; fixedComps.day = 7; fixedComps.hour = 9; fixedComps.minute = 5
+        let fixedCal = { var c = Calendar(identifier: .gregorian); c.timeZone = fixedTZ; return c }()
+        let fixedDate = fixedCal.date(from: fixedComps)!
+        let resolvedTokens = WatermarkLayout.resolveTokens(in: "Draft {date} / {time} / {datetime}", now: fixedDate, timeZone: fixedTZ)
+        check(resolvedTokens == "Draft 2026-12-07 / 09:05 / 2026-12-07 09:05", "Watermark date/time tokens resolve deterministically")
+        let defaultWM = WatermarkSettings()
+        check(defaultWM.autoApply == true && defaultWM.text.isEmpty && defaultWM.isEffectivelyEmpty(hasAvailableLogo: false), "WatermarkSettings defaults to autoApply=true and empty content")
+        let whitespaceWM = WatermarkSettings(text: "   \n\t  ")
+        check(whitespaceWM.isEffectivelyEmpty(hasAvailableLogo: false) && !whitespaceWM.isEffectivelyEmpty(hasAvailableLogo: true), "Watermark isEffectivelyEmpty treats whitespace-only text as empty unless logo exists")
+        let customWM = WatermarkSettings(autoApply: false, text: "Internal {date}", logoFileName: "logo.png", logoScale: 0.2, mode: .tiled, position: .topLeft, margin: 0.05, opacity: 0.35, fontScale: 0.05, colorHex: 0x0D8A72, shadow: false, tileAngle: -45, tileSpacing: 1.5)
+        let roundTrippedWM = try? JSONDecoder().decode(WatermarkSettings.self, from: JSONEncoder().encode(customWM))
+        check(roundTrippedWM == customWM, "WatermarkSettings Codable round-trip preserves all fields")
+        // Nine-grid placement & edge clamp
+        let canvas9 = CGSize(width: 1000, height: 600)
+        let unit9 = CGSize(width: 120, height: 40)
+        let margin9: CGFloat = 20
+        let expectedOrigins: [WatermarkPosition: CGPoint] = [
+            .topLeft: CGPoint(x: 20, y: 20),
+            .top: CGPoint(x: 440, y: 20),
+            .topRight: CGPoint(x: 860, y: 20),
+            .left: CGPoint(x: 20, y: 280),
+            .center: CGPoint(x: 440, y: 280),
+            .right: CGPoint(x: 860, y: 280),
+            .bottomLeft: CGPoint(x: 20, y: 540),
+            .bottom: CGPoint(x: 440, y: 540),
+            .bottomRight: CGPoint(x: 860, y: 540)
+        ]
+        let allNineOK = WatermarkPosition.allCases.allSatisfy { pos in
+            let rect = WatermarkLayout.singleUnitFrame(canvasSize: canvas9, unitSize: unit9, position: pos, margin: margin9)
+            return rect.origin == expectedOrigins[pos] && rect.size == unit9
+        }
+        check(allNineOK, "Watermark nine-grid positioning places all 9 positions accurately")
+        let clampedRect = WatermarkLayout.singleUnitFrame(canvasSize: CGSize(width: 80, height: 50), unitSize: CGSize(width: 120, height: 40), position: .bottomRight, margin: 30)
+        check(clampedRect.minX >= 0 && clampedRect.minY >= 0 && clampedRect.maxX <= 80 && clampedRect.maxY <= 50, "Watermark singleUnitFrame clamps within small canvas bounds")
+        // Shortest-side scaling & clamping on tiny and super-tall stitched canvases
+        let tallSize = CGSize(width: 800, height: 20000)
+        let tallFont = WatermarkLayout.resolvedFontSize(canvasSize: tallSize, fontScale: 0.035)
+        check(abs(tallFont - 28) < 0.01, "Watermark font scales by shortest side on super-tall stitched image")
+        check(WatermarkLayout.resolvedFontSize(canvasSize: CGSize(width: 100, height: 100), fontScale: 0.02) == WatermarkLayout.minFontPixels, "Watermark font respects minimum pixel floor")
+        check(WatermarkLayout.resolvedFontSize(canvasSize: CGSize(width: 20000, height: 20000), fontScale: 0.12) == WatermarkLayout.maxFontPixels, "Watermark font respects maximum pixel ceiling")
+        // Tiling grid: 0-degree even spacing, half-step stagger, corner coverage, and maxCount cap
+        let orthoTiles = WatermarkLayout.tileCenters(canvasSize: CGSize(width: 600, height: 400), unitSize: CGSize(width: 100, height: 40), angleDegrees: 0, spacingRatio: 1.0)
+        let row0Xs = orthoTiles.filter { abs($0.y - 200) < 0.5 }.map(\.x).sorted()
+        let row1Xs = orthoTiles.filter { abs($0.y - 280) < 0.5 }.map(\.x).sorted()
+        let evenSpacingOK = row0Xs.count >= 2 && abs((row0Xs[1] - row0Xs[0]) - 200) < 0.5
+        let staggerOK = !row0Xs.isEmpty && !row1Xs.isEmpty && row1Xs.contains { x1 in row0Xs.contains { abs((x1 - $0) - 100) < 0.5 } }
+        check(evenSpacingOK && staggerOK, "Watermark tiling grid has even 0-deg spacing and half-step row stagger")
+        let diagTiles = WatermarkLayout.tileCenters(canvasSize: CGSize(width: 800, height: 600), unitSize: CGSize(width: 120, height: 40), angleDegrees: -30, spacingRatio: 1.0)
+        let coversTL = diagTiles.contains { $0.x < 160 && $0.y < 160 }
+        let coversTR = diagTiles.contains { $0.x > 640 && $0.y < 160 }
+        let coversBL = diagTiles.contains { $0.x < 160 && $0.y > 440 }
+        let coversBR = diagTiles.contains { $0.x > 640 && $0.y > 440 }
+        check(coversTL && coversTR && coversBL && coversBR, "Watermark diagonal tiling covers all four corners of canvas")
+        let cappedTiles = WatermarkLayout.tileCenters(canvasSize: CGSize(width: 2000, height: 20000), unitSize: CGSize(width: 40, height: 20), angleDegrees: -30, spacingRatio: 0.3, maxCount: 2000)
+        check(cappedTiles.count <= 2000 && cappedTiles.count > 100, "Watermark tiling enforces maxCount cap on huge images")
+        // Rendering pixel smoke tests
+        let solidCanvas = Renderer.bitmap(size: CGSize(width: 400, height: 300)) {
+            NSColor(hex: 0x1E2228).setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 0, width: 400, height: 300)).fill()
+        }
+        let plainRender = Renderer.render(solidCanvas, marks: [])
+        let emptyWMRender = Renderer.render(solidCanvas, marks: [], watermark: WatermarkSettings(text: "   "))
+        check(plainRender.png == emptyWMRender.png, "Empty/whitespace watermark produces pixel-identical output")
+        func regionHasDiff(_ base: NSImage, _ target: NSImage, rect: CGRect) -> Double {
+            guard let repA = NSBitmapImageRep(data: base.png!), let repB = NSBitmapImageRep(data: target.png!) else { return 0 }
+            var totalDiff = 0.0
+            for y in Int(rect.minY)..<Int(rect.maxY) {
+                for x in Int(rect.minX)..<Int(rect.maxX) {
+                    guard let ca = repA.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                          let cb = repB.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    totalDiff += abs(ca.redComponent - cb.redComponent) + abs(ca.greenComponent - cb.greenComponent) + abs(ca.blueComponent - cb.blueComponent)
+                }
+            }
+            return totalDiff
+        }
+        let brWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.8, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: true)
+        let brRendered = Renderer.render(solidCanvas, marks: [], watermark: brWM)
+        let brDiff = regionHasDiff(plainRender, brRendered, rect: CGRect(x: 160, y: 220, width: 230, height: 75))
+        let tlDiff = regionHasDiff(plainRender, brRendered, rect: CGRect(x: 5, y: 5, width: 100, height: 60))
+        check(brDiff > 10 && tlDiff < 0.01, "Single bottom-right text watermark draws only in bottom-right region")
+        let lowOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.2, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: false)
+        let highOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.9, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: false)
+        let lowDiff = regionHasDiff(plainRender, Renderer.render(solidCanvas, marks: [], watermark: lowOpWM), rect: CGRect(x: 160, y: 220, width: 230, height: 75))
+        let highDiff = regionHasDiff(plainRender, Renderer.render(solidCanvas, marks: [], watermark: highOpWM), rect: CGRect(x: 160, y: 220, width: 230, height: 75))
+        check(highDiff > lowDiff * 2.0, "Watermark opacity controls rendered pixel intensity")
+        let sampleLogo = Renderer.bitmap(size: CGSize(width: 64, height: 64)) {
+            NSColor(hex: 0x34D1B2).setFill()
+            NSBezierPath(ovalIn: CGRect(x: 4, y: 4, width: 56, height: 56)).fill()
+        }
+        let logoWM = WatermarkSettings(text: "", logoFileName: "logo.png", logoScale: 0.2, mode: .single, position: .topLeft, margin: 0.04, opacity: 0.85)
+        let logoRendered = Renderer.render(solidCanvas, marks: [], watermark: logoWM, watermarkLogo: sampleLogo)
+        check(regionHasDiff(plainRender, logoRendered, rect: CGRect(x: 5, y: 5, width: 90, height: 90)) > 10, "Single Logo watermark renders at top-left")
+        let tiledWM = WatermarkSettings(text: "INTERNAL", mode: .tiled, opacity: 0.6, fontScale: 0.07, colorHex: 0xFFFFFF, tileAngle: -30, tileSpacing: 0.8)
+        let tiledRendered = Renderer.render(solidCanvas, marks: [], watermark: tiledWM)
+        check(regionHasDiff(plainRender, tiledRendered, rect: CGRect(x: 0, y: 0, width: 200, height: 150)) > 5
+            && regionHasDiff(plainRender, tiledRendered, rect: CGRect(x: 200, y: 150, width: 200, height: 150)) > 5, "Tiled watermark draws across multiple canvas quadrants")
+        // Backdrop + padding: watermark can land inside the padding area of the full canvas
+        let paddedBase = Renderer.render(solidCanvas, marks: [], backdrop: .ink, padding: 80)
+        let paddedWM = WatermarkSettings(text: "SIGN", mode: .single, position: .bottomRight, margin: 0.02, opacity: 0.9, fontScale: 0.06, colorHex: 0xFFFFFF)
+        let paddedWithWM = Renderer.render(solidCanvas, marks: [], backdrop: .ink, padding: 80, watermark: paddedWM)
+        let padBottomBand = CGRect(x: 380, y: paddedBase.pixelSize.height - 75, width: 175, height: 70)
+        check(regionHasDiff(paddedBase, paddedWithWM, rect: padBottomBand) > 5, "Watermark renders over full canvas including backdrop padding")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

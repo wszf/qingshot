@@ -1,0 +1,462 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import PDFKit
+import SwiftUI
+
+enum WatermarkMode: String, Codable, CaseIterable, Identifiable {
+    case single, tiled
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .single: return L("单个")
+        case .tiled: return L("平铺")
+        }
+    }
+}
+
+enum WatermarkPosition: String, Codable, CaseIterable, Identifiable {
+    case topLeft, top, topRight
+    case left, center, right
+    case bottomLeft, bottom, bottomRight
+
+    var id: String { rawValue }
+
+    var gridRow: Int {
+        switch self {
+        case .topLeft, .top, .topRight: return 0
+        case .left, .center, .right: return 1
+        case .bottomLeft, .bottom, .bottomRight: return 2
+        }
+    }
+
+    var gridCol: Int {
+        switch self {
+        case .topLeft, .left, .bottomLeft: return 0
+        case .top, .center, .bottom: return 1
+        case .topRight, .right, .bottomRight: return 2
+        }
+    }
+}
+
+struct WatermarkSettings: Codable, Equatable {
+    var autoApply: Bool = true
+    var text: String = ""
+    var logoFileName: String? = nil
+    var logoScale: Double = 0.14
+    var mode: WatermarkMode = .single
+    var position: WatermarkPosition = .bottomRight
+    var margin: Double = 0.02
+    var opacity: Double = 0.40
+    var fontScale: Double = 0.035
+    var colorHex: UInt32 = 0xFFFFFF
+    var shadow: Bool = true
+    var tileAngle: Double = -30
+    var tileSpacing: Double = 1.2
+
+    static let defaultValue = WatermarkSettings()
+
+    var hasText: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func isEffectivelyEmpty(hasAvailableLogo: Bool) -> Bool {
+        !hasText && !hasAvailableLogo
+    }
+
+    init(
+        autoApply: Bool = true,
+        text: String = "",
+        logoFileName: String? = nil,
+        logoScale: Double = 0.14,
+        mode: WatermarkMode = .single,
+        position: WatermarkPosition = .bottomRight,
+        margin: Double = 0.02,
+        opacity: Double = 0.40,
+        fontScale: Double = 0.035,
+        colorHex: UInt32 = 0xFFFFFF,
+        shadow: Bool = true,
+        tileAngle: Double = -30,
+        tileSpacing: Double = 1.2
+    ) {
+        self.autoApply = autoApply
+        self.text = text
+        self.logoFileName = logoFileName
+        self.logoScale = logoScale
+        self.mode = mode
+        self.position = position
+        self.margin = margin
+        self.opacity = opacity
+        self.fontScale = fontScale
+        self.colorHex = colorHex
+        self.shadow = shadow
+        self.tileAngle = tileAngle
+        self.tileSpacing = tileSpacing
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = WatermarkSettings.defaultValue
+        autoApply = try c.decodeIfPresent(Bool.self, forKey: .autoApply) ?? d.autoApply
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? d.text
+        logoFileName = try c.decodeIfPresent(String.self, forKey: .logoFileName)
+        logoScale = try c.decodeIfPresent(Double.self, forKey: .logoScale) ?? d.logoScale
+        mode = try c.decodeIfPresent(WatermarkMode.self, forKey: .mode) ?? d.mode
+        position = try c.decodeIfPresent(WatermarkPosition.self, forKey: .position) ?? d.position
+        margin = try c.decodeIfPresent(Double.self, forKey: .margin) ?? d.margin
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        fontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? d.fontScale
+        colorHex = try c.decodeIfPresent(UInt32.self, forKey: .colorHex) ?? d.colorHex
+        shadow = try c.decodeIfPresent(Bool.self, forKey: .shadow) ?? d.shadow
+        tileAngle = try c.decodeIfPresent(Double.self, forKey: .tileAngle) ?? d.tileAngle
+        tileSpacing = try c.decodeIfPresent(Double.self, forKey: .tileSpacing) ?? d.tileSpacing
+    }
+}
+
+// MARK: - Pure Layout, Token & Geometry Engine
+
+struct WatermarkUnitMetrics: Equatable {
+    let totalSize: CGSize
+    let logoRect: CGRect?
+    let textRect: CGRect?
+    let fontSize: CGFloat
+}
+
+enum WatermarkLayout {
+    static let minFontPixels: CGFloat = 12
+    static let maxFontPixels: CGFloat = 400
+    static let minMarginPixels: CGFloat = 12
+    static let minLogoPixels: CGFloat = 16
+    static let defaultMaxTileCount = 2000
+
+    static func resolveTokens(
+        in text: String,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        guard text.contains("{") else { return text }
+        let dfDate = DateFormatter()
+        dfDate.locale = Locale(identifier: "en_US_POSIX")
+        dfDate.timeZone = timeZone
+        dfDate.dateFormat = "yyyy-MM-dd"
+
+        let dfTime = DateFormatter()
+        dfTime.locale = Locale(identifier: "en_US_POSIX")
+        dfTime.timeZone = timeZone
+        dfTime.dateFormat = "HH:mm"
+
+        let dateStr = dfDate.string(from: now)
+        let timeStr = dfTime.string(from: now)
+        let dateTimeStr = "\(dateStr) \(timeStr)"
+
+        return text
+            .replacingOccurrences(of: "{datetime}", with: dateTimeStr)
+            .replacingOccurrences(of: "{date}", with: dateStr)
+            .replacingOccurrences(of: "{time}", with: timeStr)
+    }
+
+    static func shortestSide(of canvasSize: CGSize) -> CGFloat {
+        max(1, min(canvasSize.width, canvasSize.height))
+    }
+
+    static func resolvedFontSize(canvasSize: CGSize, fontScale: Double) -> CGFloat {
+        let clampedScale = min(0.12, max(0.015, fontScale))
+        let raw = shortestSide(of: canvasSize) * CGFloat(clampedScale)
+        return min(maxFontPixels, max(minFontPixels, raw))
+    }
+
+    static func resolvedMargin(canvasSize: CGSize, marginRatio: Double) -> CGFloat {
+        let clampedRatio = min(0.20, max(0.0, marginRatio))
+        return max(minMarginPixels, shortestSide(of: canvasSize) * CGFloat(clampedRatio))
+    }
+
+    static func resolvedLogoSize(
+        canvasSize: CGSize,
+        logoPixelSize: CGSize,
+        logoScale: Double,
+        coordinatingWithTextSize textSize: CGSize?,
+        fontSize: CGFloat
+    ) -> CGSize {
+        guard logoPixelSize.width > 0, logoPixelSize.height > 0 else { return .zero }
+        let aspect = logoPixelSize.width / logoPixelSize.height
+        let short = shortestSide(of: canvasSize)
+        let clampedScale = min(0.50, max(0.04, logoScale))
+
+        if let textSize, textSize.height > 0 {
+            // Side-by-side with text: harmonize logo height with text block height
+            let targetH = max(
+                minLogoPixels,
+                min(max(fontSize * 1.35, textSize.height * 1.05), short * CGFloat(clampedScale))
+            )
+            let maxW = min(canvasSize.width * 0.45, targetH * 3.5)
+            var w = targetH * aspect
+            var h = targetH
+            if w > maxW {
+                w = maxW
+                h = max(minLogoPixels, w / max(0.05, aspect))
+            }
+            return CGSize(width: w.rounded(), height: h.rounded())
+        } else {
+            // Standalone logo: width proportional to canvas shortest side
+            var w = min(canvasSize.width * 0.85, max(minLogoPixels, short * CGFloat(clampedScale)))
+            var h = w / max(0.05, aspect)
+            let maxH = canvasSize.height * 0.85
+            if h > maxH {
+                h = maxH
+                w = max(minLogoPixels, h * aspect)
+            }
+            return CGSize(width: w.rounded(), height: h.rounded())
+        }
+    }
+
+    static func unitMetrics(
+        canvasSize: CGSize,
+        textSize: CGSize?,
+        logoPixelSize: CGSize?,
+        fontScale: Double,
+        logoScale: Double
+    ) -> WatermarkUnitMetrics {
+        let fontSize = resolvedFontSize(canvasSize: canvasSize, fontScale: fontScale)
+        let validText = (textSize != nil && textSize!.width > 0 && textSize!.height > 0) ? textSize : nil
+        let validLogoSize: CGSize? = logoPixelSize.flatMap { size in
+            let s = resolvedLogoSize(
+                canvasSize: canvasSize,
+                logoPixelSize: size,
+                logoScale: logoScale,
+                coordinatingWithTextSize: validText,
+                fontSize: fontSize
+            )
+            return (s.width > 0 && s.height > 0) ? s : nil
+        }
+
+        switch (validLogoSize, validText) {
+        case (let logo?, let text?):
+            let gap = max(6, (fontSize * 0.36).rounded())
+            let totalW = logo.width + gap + text.width
+            let totalH = max(logo.height, text.height)
+            let logoRect = CGRect(x: 0, y: (totalH - logo.height) / 2, width: logo.width, height: logo.height)
+            let textRect = CGRect(x: logo.width + gap, y: (totalH - text.height) / 2, width: text.width, height: text.height)
+            return WatermarkUnitMetrics(totalSize: CGSize(width: totalW, height: totalH), logoRect: logoRect, textRect: textRect, fontSize: fontSize)
+
+        case (let logo?, nil):
+            let logoRect = CGRect(origin: .zero, size: logo)
+            return WatermarkUnitMetrics(totalSize: logo, logoRect: logoRect, textRect: nil, fontSize: fontSize)
+
+        case (nil, let text?):
+            let textRect = CGRect(origin: .zero, size: text)
+            return WatermarkUnitMetrics(totalSize: text, logoRect: nil, textRect: textRect, fontSize: fontSize)
+
+        case (nil, nil):
+            return WatermarkUnitMetrics(totalSize: .zero, logoRect: nil, textRect: nil, fontSize: fontSize)
+        }
+    }
+
+    /// Computes the top-left origin frame of a single watermark unit inside `canvasSize`,
+    /// obeying 9-grid position + margin and clamped so it never leaves the canvas.
+    static func singleUnitFrame(
+        canvasSize: CGSize,
+        unitSize: CGSize,
+        position: WatermarkPosition,
+        margin: CGFloat
+    ) -> CGRect {
+        let w = min(unitSize.width, canvasSize.width)
+        let h = min(unitSize.height, canvasSize.height)
+        let rawX: CGFloat
+        switch position.gridCol {
+        case 0: rawX = margin
+        case 1: rawX = (canvasSize.width - w) / 2
+        default: rawX = canvasSize.width - margin - w
+        }
+        let rawY: CGFloat
+        switch position.gridRow {
+        case 0: rawY = margin
+        case 1: rawY = (canvasSize.height - h) / 2
+        default: rawY = canvasSize.height - margin - h
+        }
+        let x = min(max(0, rawX), max(0, canvasSize.width - w))
+        let y = min(max(0, rawY), max(0, canvasSize.height - h))
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Computes tile center points in canvas coordinates (top-left origin) for diagonal/orthogonal tiling
+    /// with half-step row staggering, full-canvas + corner margin coverage, and a hard count cap.
+    static func tileCenters(
+        canvasSize: CGSize,
+        unitSize: CGSize,
+        angleDegrees: Double,
+        spacingRatio: Double,
+        maxCount: Int = defaultMaxTileCount
+    ) -> [CGPoint] {
+        guard canvasSize.width > 0, canvasSize.height > 0,
+              unitSize.width > 0, unitSize.height > 0,
+              maxCount > 0 else { return [] }
+
+        let clampedAngle = min(80, max(-80, angleDegrees))
+        let theta = CGFloat(clampedAngle) * .pi / 180
+        let cosT = cos(theta)
+        let sinT = sin(theta)
+
+        let cx = canvasSize.width / 2
+        let cy = canvasSize.height / 2
+        let spacing = CGFloat(min(4.0, max(0.3, spacingRatio)))
+        var stepX = max(16, unitSize.width * (1 + spacing))
+        var stepY = max(16, unitSize.height * (1 + spacing))
+
+        // Half-extents of the canvas projected onto the rotated axes
+        let halfRotW = abs(cx * cosT) + abs(cy * sinT) + unitSize.width
+        let halfRotH = abs(cx * sinT) + abs(cy * cosT) + unitSize.height
+
+        // Scale step up slightly if candidate grid would exceed maxCount so coverage stays uniform
+        let estCols = Int(ceil(halfRotW / stepX)) * 2 + 1
+        let estRows = Int(ceil(halfRotH / stepY)) * 2 + 1
+        let estimatedTotal = estCols * estRows
+        if estimatedTotal > maxCount {
+            let factor = sqrt(Double(estimatedTotal) / Double(maxCount)) * 1.08
+            stepX *= CGFloat(factor)
+            stepY *= CGFloat(factor)
+        }
+
+        let colRange = Int(ceil(halfRotW / stepX))
+        let rowRange = Int(ceil(halfRotH / stepY))
+        let hitPad = hypot(unitSize.width, unitSize.height) * 0.5 + 4
+
+        var centers: [CGPoint] = []
+        centers.reserveCapacity(min(maxCount, (colRange * 2 + 1) * (rowRange * 2 + 1)))
+
+        for row in -rowRange...rowRange {
+            let staggerX: CGFloat = (row & 1) != 0 ? (stepX * 0.5) : 0
+            let ry = CGFloat(row) * stepY
+            for col in -colRange...colRange {
+                let rx = CGFloat(col) * stepX + staggerX
+                let x = cx + rx * cosT - ry * sinT
+                let y = cy + rx * sinT + ry * cosT
+                if x >= -hitPad && x <= canvasSize.width + hitPad &&
+                    y >= -hitPad && y <= canvasSize.height + hitPad {
+                    centers.append(CGPoint(x: x, y: y))
+                    if centers.count >= maxCount {
+                        return centers
+                    }
+                }
+            }
+        }
+        return centers
+    }
+}
+
+// MARK: - CoreGraphics / AppKit Watermark Renderer (Top-Left Flipped Coordinates)
+
+enum WatermarkRenderer {
+    static func draw(
+        in canvasRect: CGRect,
+        settings: WatermarkSettings,
+        logo: NSImage?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) {
+        let resolvedText = WatermarkLayout.resolveTokens(in: settings.text, now: now, timeZone: timeZone)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasText = !resolvedText.isEmpty
+        let effectiveLogo: NSImage? = (logo != nil && logo!.pixelSize.width > 0 && logo!.pixelSize.height > 0) ? logo : nil
+        guard hasText || effectiveLogo != nil else { return }
+        guard canvasRect.width >= 1, canvasRect.height >= 1, let nsCtx = NSGraphicsContext.current else { return }
+
+        let fontSize = WatermarkLayout.resolvedFontSize(canvasSize: canvasRect.size, fontScale: settings.fontScale)
+        let textColor = NSColor(hex: settings.colorHex)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = max(2, fontSize * 0.16)
+        paragraph.alignment = .left
+
+        let textAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph
+        ]
+
+        let attrString: NSAttributedString? = hasText ? NSAttributedString(string: resolvedText, attributes: textAttrs) : nil
+        let measuredTextSize: CGSize? = attrString.map { str in
+            let maxW = max(fontSize * 4, canvasRect.width * 0.85)
+            let bounds = str.boundingRect(
+                with: NSSize(width: maxW, height: canvasRect.height * 0.85),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            return CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
+        }
+
+        let metrics = WatermarkLayout.unitMetrics(
+            canvasSize: canvasRect.size,
+            textSize: measuredTextSize,
+            logoPixelSize: effectiveLogo?.pixelSize,
+            fontScale: settings.fontScale,
+            logoScale: settings.logoScale
+        )
+        guard metrics.totalSize.width > 0, metrics.totalSize.height > 0 else { return }
+
+        let cgCtx = nsCtx.cgContext
+        let opacity = CGFloat(min(1.0, max(0.05, settings.opacity)))
+
+        let shadowBlur = max(1.5, fontSize * 0.15)
+        let shadowOffset = CGSize(width: 0, height: -max(1, fontSize * 0.05))
+        let shadowColor = NSColor.black.withAlphaComponent(0.30).cgColor
+
+        func drawUnit() {
+            cgCtx.saveGState()
+            if settings.shadow {
+                cgCtx.setShadow(offset: shadowOffset, blur: shadowBlur, color: shadowColor)
+            }
+            if let logoRect = metrics.logoRect, let logoImg = effectiveLogo {
+                logoImg.draw(
+                    in: logoRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1.0,
+                    respectFlipped: true,
+                    hints: [.interpolation: NSImageInterpolation.high]
+                )
+            }
+            if let textRect = metrics.textRect, let str = attrString {
+                str.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            }
+            cgCtx.restoreGState()
+        }
+
+        cgCtx.saveGState()
+        cgCtx.clip(to: canvasRect)
+        cgCtx.setAlpha(opacity)
+        cgCtx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+        switch settings.mode {
+        case .single:
+            let margin = WatermarkLayout.resolvedMargin(canvasSize: canvasRect.size, marginRatio: settings.margin)
+            let frame = WatermarkLayout.singleUnitFrame(
+                canvasSize: canvasRect.size,
+                unitSize: metrics.totalSize,
+                position: settings.position,
+                margin: margin
+            )
+            cgCtx.saveGState()
+            cgCtx.translateBy(x: canvasRect.minX + frame.minX, y: canvasRect.minY + frame.minY)
+            drawUnit()
+            cgCtx.restoreGState()
+
+        case .tiled:
+            let theta = CGFloat(min(80, max(-80, settings.tileAngle))) * .pi / 180
+            let centers = WatermarkLayout.tileCenters(
+                canvasSize: canvasRect.size,
+                unitSize: metrics.totalSize,
+                angleDegrees: settings.tileAngle,
+                spacingRatio: settings.tileSpacing
+            )
+            for center in centers {
+                cgCtx.saveGState()
+                cgCtx.translateBy(x: canvasRect.minX + center.x, y: canvasRect.minY + center.y)
+                cgCtx.rotate(by: theta)
+                cgCtx.translateBy(x: -metrics.totalSize.width / 2, y: -metrics.totalSize.height / 2)
+                drawUnit()
+                cgCtx.restoreGState()
+            }
+        }
+
+        cgCtx.endTransparencyLayer()
+        cgCtx.restoreGState()
+    }
+}

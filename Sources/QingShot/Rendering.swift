@@ -80,7 +80,15 @@ enum Renderer {
             NSColor(hex: 0x34D1B2).setStroke(); p.appendRect(m.rect); p.setLineDash([8,5], count:2, phase:0); p.stroke()
         }
     }
-    static func render(_ image: NSImage, marks: [Mark], backdrop: Backdrop = .none, padding: CGFloat = 64) -> NSImage {
+    static func render(
+        _ image: NSImage,
+        marks: [Mark],
+        backdrop: Backdrop = .none,
+        padding: CGFloat = 64,
+        watermark: WatermarkSettings? = nil,
+        watermarkLogo: NSImage? = nil,
+        watermarkNow: Date = Date()
+    ) -> NSImage {
         let s = image.pixelSize, pad = backdrop == .none ? 0 : padding
         return bitmap(size:CGSize(width:s.width+pad*2,height:s.height+pad*2)) {
             let full = CGRect(x:0,y:0,width:s.width+pad*2,height:s.height+pad*2)
@@ -96,6 +104,9 @@ enum Renderer {
             }
             drawImage(image,in:rect); for m in marks { drawMark(m) }
             NSGraphicsContext.restoreGraphicsState()
+            if let watermark {
+                WatermarkRenderer.draw(in: full, settings: watermark, logo: watermarkLogo, now: watermarkNow)
+            }
         }
     }
     static func crop(_ image: NSImage, rect: CGRect) -> NSImage {
