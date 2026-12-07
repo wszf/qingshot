@@ -394,12 +394,12 @@ enum FrozenCapture {
     }
 
     private func toolbarSize(for selection: NSRect, screen: NSScreen?) -> CGSize {
-        let maxW = max(320, (screen?.frame.width ?? 900) - 16)
-        let singleRow = selection.width >= 820 && maxW >= 884
+        let maxW = max(320, (screen?.frame.width ?? 930) - 16)
+        let singleRow = selection.width >= 820 && maxW >= 916
         if singleRow {
-            return CGSize(width: min(884, maxW), height: 42)
+            return CGSize(width: min(916, maxW), height: 42)
         }
-        return CGSize(width: min(504, maxW), height: 78)
+        return CGSize(width: min(528, maxW), height: 78)
     }
 
     private func showToolbar(selection: NSRect) {
@@ -922,6 +922,9 @@ final class FrozenOverlayView: NSView {
             context.scaleBy(x: scaleX, y: scaleY)
             for mark in model.marks { Renderer.drawMark(mark) }
             if let draft { Renderer.drawMark(draft) }
+            if let wm = model.activeWatermarkSettings, imgSize.width > 0, imgSize.height > 0 {
+                WatermarkRenderer.draw(in: CGRect(origin: .zero, size: imgSize), settings: wm, logo: model.watermarkStore.cachedLogo)
+            }
             NSGraphicsContext.restoreGraphicsState()
         }
         drawCeladonBorder(around: local, lineWidth: 1.5)

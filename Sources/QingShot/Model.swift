@@ -41,6 +41,7 @@ struct OCRResultData {
     @Published var ocrSheetNotice: String?
     @Published var name = L("未命名截图")
     @Published var revision = 0
+    @Published var watermarkEnabledForSession: Bool = true
     var undoStack: [EditState] = [], redoStack: [EditState] = []
     var window: NSWindow?
     var quickPanel: NSPanel?
@@ -55,20 +56,36 @@ struct OCRResultData {
     var recorder: ScreenRecorder?
     private var recordingTimer: Timer?
     let recentStore: RecentCaptureStore
+    let watermarkStore: WatermarkStore
+    private var recentSink: AnyCancellable?
+    private var watermarkSink: AnyCancellable?
 
     var recordingDurationText: String {
         let mins = recordingElapsedSeconds / 60
         let secs = recordingElapsedSeconds % 60
         return String(format: "%02d:%02d", mins, secs)
     }
-    private var recentSink: AnyCancellable?
 
-    init(recentStore: RecentCaptureStore? = nil) {
+    var isWatermarkEffectivelyActive: Bool {
+        watermarkEnabledForSession && !watermarkStore.isEffectivelyEmpty
+    }
+
+    var activeWatermarkSettings: WatermarkSettings? {
+        isWatermarkEffectivelyActive ? watermarkStore.settings : nil
+    }
+
+    init(recentStore: RecentCaptureStore? = nil, watermarkStore: WatermarkStore? = nil) {
         let store = recentStore ?? RecentCaptureStore()
+        let wmStore = watermarkStore ?? WatermarkStore.shared
         self.recentStore = store
+        self.watermarkStore = wmStore
+        self.watermarkEnabledForSession = wmStore.settings.autoApply
         self.history = store.items
         self.recentSink = store.$items.receive(on: RunLoop.main).sink { [weak self] items in
             self?.history = items
+        }
+        self.watermarkSink = wmStore.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.revision += 1
         }
     }
     func loadHistory() {
@@ -106,7 +123,9 @@ struct OCRResultData {
         status = L("已清空最近截图")
     }
     func load(_ img:NSImage, name:String, save:Bool = true) {
-        image = img; marks = []; undoStack = []; redoStack = []; backdrop = .none; self.name = name; revision += 1
+        image = img; marks = []; undoStack = []; redoStack = []; backdrop = .none; self.name = name
+        watermarkEnabledForSession = watermarkStore.settings.autoApply
+        revision += 1
         status = L("拖动进行标注 · ⌘Z 撤销 · ⌘C 复制 · ⌘S 保存")
         if save { remember(img, name: name) }
     }
@@ -116,7 +135,18 @@ struct OCRResultData {
     func undo() { guard let state = undoStack.popLast(), let image else {return}; redoStack.append(EditState(image:image,marks:marks)); self.image = state.image; marks = state.marks; revision += 1 }
     func redo() { guard let state = redoStack.popLast(), let image else {return}; undoStack.append(EditState(image:image,marks:marks)); self.image = state.image; marks = state.marks; revision += 1 }
     func crop(_ rect:CGRect) { guard let image,rect.width >= 4,rect.height >= 4 else {return}; checkpoint(); self.image = Renderer.crop(Renderer.render(image,marks:marks),rect:rect); marks = []; status = L("已裁剪 · ⌘Z 可撤销") }
-    func output() -> NSImage? { guard let image else {return nil}; return Renderer.render(image,marks:marks,backdrop:backdrop,padding:padding) }
+    func output() -> NSImage? {
+        guard let image else { return nil }
+        let wm = activeWatermarkSettings
+        return Renderer.render(
+            image,
+            marks: marks,
+            backdrop: backdrop,
+            padding: padding,
+            watermark: wm,
+            watermarkLogo: wm != nil ? watermarkStore.cachedLogo : nil
+        )
+    }
     func copy() { guard let img = output(), let data = img.png else {return}; NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data,forType:.png); status = L("已复制图片，可粘贴到其他应用") }
     func save(elevated:Bool = false) {
         guard let img = output(),let data = img.png else {return}

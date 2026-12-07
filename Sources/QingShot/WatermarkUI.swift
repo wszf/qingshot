@@ -342,3 +342,184 @@ struct WatermarkPreviewBox: View {
         }
     }
 }
+
+// MARK: - Compact Watermark Popover Editor (Shared by A & B Modes)
+
+struct WatermarkEditorPopover: View {
+    @ObservedObject var languageStore = LanguageStore.shared
+    @ObservedObject var store: WatermarkStore
+    @Binding var enabledForSession: Bool
+    var onOpenSettings: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            // Top session toggle
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("添加水印"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(L("设置里可更改自动添加"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Toggle("", isOn: $enabledForSession)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            popoverDivider
+
+            // Text content + Date token menu
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L("水印文字"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    WatermarkDateMenuButton { token in
+                        store.insertToken(token)
+                        enabledForSession = true
+                    }
+                }
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $store.settings.text)
+                        .font(.system(size: 12))
+                        .scrollContentBackground(.hidden)
+                        .padding(5)
+                        .frame(height: 46)
+                        .background(Theme.cardSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+                        )
+                    if store.settings.text.isEmpty {
+                        Text(L("例如：内部资料 · {date}"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+
+            // Logo row
+            WatermarkLogoControls(store: store, compact: true)
+
+            popoverDivider
+
+            // Mode segmented control
+            Picker("", selection: $store.settings.mode) {
+                ForEach(WatermarkMode.allCases) { m in
+                    Text(m.title).tag(m)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+
+            // Position / Tiling controls
+            if store.settings.mode == .single {
+                HStack(alignment: .center, spacing: 12) {
+                    WatermarkNineGridPicker(position: $store.settings.position, compact: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(L("边距")).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                            Spacer()
+                            Text(verbatim: "\(Int((store.settings.margin * 100).rounded()))%")
+                                .font(Theme.Typography.mono(10.5, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        Slider(value: $store.settings.margin, in: 0.0...0.15, step: 0.005)
+                            .controlSize(.small)
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(L("倾斜角度")).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+                        Slider(value: $store.settings.tileAngle, in: -80...80, step: 5).controlSize(.small)
+                        Text(verbatim: "\(Int(store.settings.tileAngle.rounded()))°")
+                            .font(Theme.Typography.mono(10.5, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                    HStack(spacing: 8) {
+                        Text(L("平铺间距")).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+                        Slider(value: $store.settings.tileSpacing, in: 0.3...4.0, step: 0.1).controlSize(.small)
+                        Text(verbatim: String(format: "%.1f×", store.settings.tileSpacing))
+                            .font(Theme.Typography.mono(10.5, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+            }
+
+            popoverDivider
+
+            // Style: Opacity, Unified Size, Color, Shadow
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(L("不透明度")).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+                    Slider(value: $store.settings.opacity, in: 0.05...1.0, step: 0.05).controlSize(.small)
+                    Text(verbatim: "\(Int((store.settings.opacity * 100).rounded()))%")
+                        .font(Theme.Typography.mono(10.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+                HStack(spacing: 8) {
+                    Text(L("大小")).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).frame(width: 48, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: { store.settings.fontScale },
+                            set: { store.applyUnifiedSize($0) }
+                        ),
+                        in: 0.015...0.12,
+                        step: 0.005
+                    )
+                    .controlSize(.small)
+                    Text(verbatim: String(format: "%.1f%%", store.settings.fontScale * 100))
+                        .font(Theme.Typography.mono(10.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+                HStack(spacing: 8) {
+                    WatermarkColorPickerRow(colorHex: $store.settings.colorHex)
+                    Spacer()
+                    Toggle(L("阴影"), isOn: $store.settings.shadow)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+
+            if let onOpenSettings {
+                popoverDivider
+                HStack {
+                    Spacer()
+                    Button(action: onOpenSettings) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "gearshape").font(.system(size: 10.5))
+                            Text(L("在设置中更多选项…")).font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 312)
+        .background(Theme.panel)
+        .tint(Theme.accent)
+        .environment(\.locale, Locale(identifier: Localization.languageCode()))
+    }
+
+    private var popoverDivider: some View {
+        Rectangle().fill(Theme.borderHairline).frame(height: 0.5)
+    }
+}
+

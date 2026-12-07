@@ -15,6 +15,11 @@ import Sparkle
             UISnapshots.run(outputDir: dir)
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-watermark-samples") {
+            let dir = CommandLine.arguments.indices.contains(idx + 1) ? CommandLine.arguments[idx + 1] : ".build/watermark-samples"
+            UISnapshots.renderWatermarkSamples(outputDir: dir)
+            return
+        }
         let delegate = AppDelegate(); app.delegate = delegate; app.setActivationPolicy(.regular); app.run()
         withExtendedLifetime(delegate) {}
     }
@@ -192,6 +197,7 @@ import Sparkle
         if !shortcuts.errors.isEmpty {model.status = L("部分快捷键被占用，请到设置中更换。")}
     }
     @objc func settings() {statusPopover.close();settingsController.show()}
+    func openWatermarkSettings() {statusPopover.close();settingsController.show(tab: .watermark)}
     @objc func checkForUpdates() {statusPopover.close();UpdateManager.shared.checkForUpdates()}
 
     @objc func about() {statusPopover.close();let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.0";model.alert(L("轻截图 QingShot") + " \(version)",L("原生 macOS 截图工具\n截图 · 标注 · 文字识别 · 美化 · 拼接 · 录屏\n截图与识别均在本机处理。\nQingShot Self-Signed 签名开发预览版，未进行 Apple 公证。"))}

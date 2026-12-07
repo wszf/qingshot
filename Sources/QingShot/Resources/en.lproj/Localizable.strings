@@ -341,3 +341,13 @@
 "轻阴影" = "Soft Shadow";
 "边距" = "Margin";
 "选择图片…" = "Choose Image…";
+"在设置中更多选项…" = "More Options in Settings…";
+"本次关闭水印" = "Disable Watermark for This Capture";
+"本次开启水印" = "Enable Watermark for This Capture";
+"水印（单击开关 · ⌥单击或右键编辑）" = "Watermark (Click to toggle · ⌥-Click or Right-Click to edit)";
+"添加水印" = "Add Watermark";
+"点这里设置水印文字或 Logo，之后每次复制/保存都会自动加上" = "Set watermark text or logo here — auto-applied on copy & save";
+"编辑水印…" = "Edit Watermark…";
+"设置或开关导出水印" = "Configure or toggle export watermark";
+"设置里可更改自动添加" = "Change auto-apply default in Settings";
+"阴影" = "Shadow";

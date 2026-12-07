@@ -25,12 +25,34 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         defer { try? fm.removeItem(at: tempDir) }
 
         let recentStore = RecentCaptureStore(baseURL: tempDir)
+        let wmDefaultsSuite = "qingshot.snapshots.wm.\(UUID().uuidString)"
+        let wmDefaults = UserDefaults(suiteName: wmDefaultsSuite)!
+        defer { wmDefaults.removePersistentDomain(forName: wmDefaultsSuite) }
+        let wmStore = WatermarkStore(defaults: wmDefaults, baseDirectory: tempDir.appendingPathComponent("Watermark", isDirectory: true))
+        wmStore.settings = WatermarkSettings(
+            autoApply: true,
+            text: "内部资料 · {date}",
+            mode: .single,
+            position: .bottomRight,
+            margin: 0.03,
+            opacity: 0.55,
+            fontScale: 0.038,
+            colorHex: 0xFFFFFF,
+            shadow: true,
+            tileAngle: -30,
+            tileSpacing: 1.2
+        )
+        let emblem = makeSampleEmblemLogo()
+        let emblemURL = tempDir.appendingPathComponent("emblem.png")
+        try? emblem.png?.write(to: emblemURL, options: .atomic)
+        try? wmStore.importLogo(from: emblemURL)
+
         let demoImage = Renderer.demo()
         let darkCardDemo = makeDarkDemoImage()
         _ = recentStore.add(image: darkCardDemo, name: "Xcode 调试堆栈.png")
         _ = recentStore.add(image: demoImage, name: "产品迭代概览.png")
 
-        let model = ShotModel(recentStore: recentStore)
+        let model = ShotModel(recentStore: recentStore, watermarkStore: wmStore)
         model.load(demoImage, name: L("欢迎使用轻截图"), save: false)
         model.backdrop = .mint
         model.padding = 48
@@ -101,14 +123,28 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             generated.append(render(popoverView, size: CGSize(width: 282, height: 568), isDark: isDark, to: outURL.appendingPathComponent("menubar-\(suffix).png")))
 
             // 2. Settings — General
-            let settingsGeneral = SettingsShellView(store: shortcuts, initialTab: .general)
+            let settingsGeneral = SettingsShellView(store: shortcuts, watermarkStore: wmStore, initialTab: .general)
             generated.append(render(settingsGeneral, size: CGSize(width: 820, height: 674), isDark: isDark, to: outURL.appendingPathComponent("settings-general-\(suffix).png")))
 
             // 3. Settings — Shortcuts
-            let settingsShortcuts = SettingsShellView(store: shortcuts, initialTab: .shortcuts)
+            let settingsShortcuts = SettingsShellView(store: shortcuts, watermarkStore: wmStore, initialTab: .shortcuts)
             generated.append(render(settingsShortcuts, size: CGSize(width: 820, height: 674), isDark: isDark, to: outURL.appendingPathComponent("settings-shortcuts-\(suffix).png")))
 
-            // 4. Quick Editor Panel A (with demo image + annotations + backdrop)
+            // 3b. Settings — Watermark
+            let settingsWatermark = SettingsShellView(store: shortcuts, watermarkStore: wmStore, initialTab: .watermark)
+            generated.append(render(settingsWatermark, size: CGSize(width: 820, height: 674), isDark: isDark, to: outURL.appendingPathComponent("settings-watermark-\(suffix).png")))
+
+            // 3c. Watermark Popover Editor
+            let wmPopover = WatermarkEditorPopover(
+                store: wmStore,
+                enabledForSession: .constant(true),
+                onOpenSettings: {}
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.specularRing, lineWidth: 0.5))
+            generated.append(render(wmPopover, size: CGSize(width: 312, height: 472), isDark: isDark, to: outURL.appendingPathComponent("watermark-popover-\(suffix).png")))
+
+            // 4. Quick Editor Panel A (with demo image + annotations + backdrop + watermark)
             let editorView = PostCaptureEditorView(
                 model: model,
                 controller: controller,
@@ -116,7 +152,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 copyAndClose: {},
                 openMain: {}
             )
-            generated.append(render(editorView, size: CGSize(width: 960, height: 660), isDark: isDark, to: outURL.appendingPathComponent("quick-editor-\(suffix).png")))
+            generated.append(render(editorView, size: CGSize(width: 980, height: 660), isDark: isDark, to: outURL.appendingPathComponent("quick-editor-\(suffix).png")))
 
             // 5. Annotation Toolbar (single-row + two-row showcase)
             let toolbarShowcase = VStack(spacing: 22) {
@@ -124,14 +160,14 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                     model: model,
                     onCancel: {}, onCopy: {}, onSave: {}, onPin: {}, onOCR: {}, onMain: {}
                 )
-                .frame(width: 884, height: 42)
+                .frame(width: 916, height: 42)
                 InlineToolbarView(
                     model: model,
                     onCancel: {}, onCopy: {}, onSave: {}, onPin: {}, onOCR: {}, onMain: {}
                 )
-                .frame(width: 504, height: 78)
+                .frame(width: 528, height: 78)
             }
-            generated.append(render(toolbarShowcase, size: CGSize(width: 904, height: 164), isDark: isDark, to: outURL.appendingPathComponent("toolbar-\(suffix).png")))
+            generated.append(render(toolbarShowcase, size: CGSize(width: 936, height: 164), isDark: isDark, to: outURL.appendingPathComponent("toolbar-\(suffix).png")))
 
             // 6. OCR Result Panel
             let ocrView = OCRResultView(
@@ -248,6 +284,131 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             ]
             ("config.ignoreShadowsSingleWindow = true" as NSString).draw(at: CGPoint(x: 40, y: 150), withAttributes: attrs2)
             ("config.shouldBeOpaque = false" as NSString).draw(at: CGPoint(x: 40, y: 190), withAttributes: attrs2)
+        }
+    }
+
+    static func renderWatermarkSamples(outputDir: String) {
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        } catch {
+            fputs("Failed to create sample directory: \(error)\n", stderr)
+            exit(1)
+        }
+
+        let base = Renderer.demo()
+        let logo = makeSampleEmblemLogo()
+        let fixedDate = Date()
+
+        let samples: [(name: String, backdrop: Backdrop, padding: CGFloat, wm: WatermarkSettings, logo: NSImage?)] = [
+            (
+                "01-single-text-bottom-right.png",
+                .none, 0,
+                WatermarkSettings(
+                    text: "内部评审稿 · {date}",
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.025,
+                    opacity: 0.55,
+                    fontScale: 0.036,
+                    colorHex: 0x14161A,
+                    shadow: false
+                ),
+                nil
+            ),
+            (
+                "02-single-logo.png",
+                .none, 0,
+                WatermarkSettings(
+                    text: "",
+                    logoFileName: "logo.png",
+                    logoScale: 0.14,
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.03,
+                    opacity: 0.72,
+                    shadow: true
+                ),
+                logo
+            ),
+            (
+                "03-tiled-diagonal.png",
+                .none, 0,
+                WatermarkSettings(
+                    text: "CONFIDENTIAL · {date}",
+                    logoFileName: "logo.png",
+                    logoScale: 0.12,
+                    mode: .tiled,
+                    opacity: 0.22,
+                    fontScale: 0.032,
+                    colorHex: 0x0D8A72,
+                    shadow: false,
+                    tileAngle: -30,
+                    tileSpacing: 1.2
+                ),
+                logo
+            ),
+            (
+                "04-backdrop-padding-tiled.png",
+                .ink, 64,
+                WatermarkSettings(
+                    text: "内部资料 · {date}",
+                    mode: .tiled,
+                    opacity: 0.28,
+                    fontScale: 0.032,
+                    colorHex: 0xFFFFFF,
+                    shadow: true,
+                    tileAngle: -28,
+                    tileSpacing: 1.3
+                ),
+                nil
+            )
+        ]
+
+        var written: [String] = []
+        for s in samples {
+            let img = Renderer.render(
+                base,
+                marks: [],
+                backdrop: s.backdrop,
+                padding: s.padding,
+                watermark: s.wm,
+                watermarkLogo: s.logo,
+                watermarkNow: fixedDate
+            )
+            let url = outURL.appendingPathComponent(s.name)
+            if let data = img.png {
+                try? data.write(to: url, options: .atomic)
+                written.append("\(s.name) (\(data.count / 1024) KB)")
+            }
+        }
+        print("Rendered \(written.count) watermark samples to \(outURL.path):")
+        for line in written { print("  \(line)") }
+    }
+
+    private static func makeSampleEmblemLogo() -> NSImage {
+        Renderer.bitmap(size: CGSize(width: 128, height: 128)) {
+            let bg = NSBezierPath(roundedRect: CGRect(x: 8, y: 8, width: 112, height: 112), xRadius: 28, yRadius: 28)
+            NSColor(hex: 0x0D8A72).setFill()
+            bg.fill()
+            NSColor.white.setStroke()
+            let corner = NSBezierPath()
+            corner.lineWidth = 8
+            corner.lineCapStyle = .round
+            corner.lineJoinStyle = .round
+            // Viewfinder 4 corners
+            let pts: [(CGPoint, CGPoint, CGPoint)] = [
+                (CGPoint(x: 34, y: 50), CGPoint(x: 34, y: 34), CGPoint(x: 50, y: 34)),
+                (CGPoint(x: 78, y: 34), CGPoint(x: 94, y: 34), CGPoint(x: 94, y: 50)),
+                (CGPoint(x: 94, y: 78), CGPoint(x: 94, y: 94), CGPoint(x: 78, y: 94)),
+                (CGPoint(x: 50, y: 94), CGPoint(x: 34, y: 94), CGPoint(x: 34, y: 78))
+            ]
+            for (p1, p2, p3) in pts {
+                corner.move(to: p1); corner.line(to: p2); corner.line(to: p3)
+            }
+            corner.stroke()
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: CGRect(x: 54, y: 54, width: 20, height: 20)).fill()
         }
     }
 }

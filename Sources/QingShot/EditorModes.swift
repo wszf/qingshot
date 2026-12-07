@@ -54,7 +54,7 @@ enum CaptureKeyRouter {
 enum PostCaptureLayout {
     static let horizontalChrome: CGFloat = 40
     static let verticalChrome: CGFloat = 146
-    static let minWidth: CGFloat = 780
+    static let minWidth: CGFloat = 820
     static let minHeight: CGFloat = 300
     static let maxFraction: CGFloat = 0.7
 
@@ -232,10 +232,35 @@ struct PostCaptureEditorView: View {
     @ObservedObject var languageStore = LanguageStore.shared
     @ObservedObject var prefs = PreferencesStore.shared
     @ObservedObject var model: ShotModel
+    @ObservedObject var watermarkStore: WatermarkStore
     @ObservedObject var controller: PostCaptureController
     let close: () -> Void
     let copyAndClose: () -> Void
     let openMain: () -> Void
+    @State private var showWatermarkPopover = false
+
+    init(
+        model: ShotModel,
+        controller: PostCaptureController,
+        close: @escaping () -> Void,
+        copyAndClose: @escaping () -> Void,
+        openMain: @escaping () -> Void
+    ) {
+        self.model = model
+        self.watermarkStore = model.watermarkStore
+        self.controller = controller
+        self.close = close
+        self.copyAndClose = copyAndClose
+        self.openMain = openMain
+    }
+
+    private var shouldShowFirstTimeWatermarkHint: Bool {
+        watermarkStore.settings.autoApply
+            && watermarkStore.isEffectivelyEmpty
+            && !watermarkStore.hintSeen
+            && !showWatermarkPopover
+            && controller.ocrState == .idle
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -248,13 +273,15 @@ struct PostCaptureEditorView: View {
                 if let img = model.image, controller.ocrState == .idle {
                     VStack {
                         Spacer()
-                        HStack {
+                        HStack(alignment: .bottom) {
+                            if shouldShowFirstTimeWatermarkHint {
+                                firstTimeWatermarkHint
+                            }
                             Spacer()
                             canvasInfoBadge(for: img)
                         }
                     }
                     .padding(12)
-                    .allowsHitTesting(false)
                 }
                 if controller.ocrState != .idle {
                     OCRResultView(
@@ -320,10 +347,51 @@ struct PostCaptureEditorView: View {
         .padding(.horizontal, 14)
     }
 
+    private var firstTimeWatermarkHint: some View {
+        HStack(spacing: 7) {
+            Button {
+                watermarkStore.markHintSeen()
+                showWatermarkPopover = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "drop.halffull")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text(L("点这里设置水印文字或 Logo，之后每次复制/保存都会自动加上"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                watermarkStore.markHintSeen()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help(L("关闭"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(Theme.hudSolid.opacity(0.95))
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Theme.accentRing, lineWidth: 0.75))
+        .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
     var bottomBar: some View {
         HStack(spacing: 8) {
             backgrounds.fixedSize()
-            Spacer(minLength: 8)
+            ToolbarDivider(height: 16, horizontalPadding: 1)
+            watermarkButton
+            Spacer(minLength: 6)
             HStack(spacing: 6) {
                 ImageDragChip(model: model)
                 Button {
@@ -377,6 +445,43 @@ struct PostCaptureEditorView: View {
             }
         }
         .padding(.horizontal, 14)
+    }
+
+    private var watermarkButton: some View {
+        let active = model.isWatermarkEffectivelyActive
+        return Button {
+            watermarkStore.markHintSeen()
+            showWatermarkPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "drop.halffull")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(L("水印"))
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(active ? Theme.accentTint : Theme.control)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .strokeBorder(active ? Theme.accentRing : Theme.borderHairline, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L("设置或开关导出水印"))
+        .popover(isPresented: $showWatermarkPopover, arrowEdge: .top) {
+            WatermarkEditorPopover(
+                store: watermarkStore,
+                enabledForSession: $model.watermarkEnabledForSession,
+                onOpenSettings: {
+                    showWatermarkPopover = false
+                    (NSApp.delegate as? AppDelegate)?.openWatermarkSettings()
+                }
+            )
+        }
     }
 
     var backgrounds: some View {
@@ -502,16 +607,37 @@ final class InlineToolbarPanel: NSPanel {
 struct InlineToolbarView: View {
     @ObservedObject var languageStore = LanguageStore.shared
     @ObservedObject var model: ShotModel
+    @ObservedObject var watermarkStore: WatermarkStore
     let onCancel: () -> Void
     let onCopy: () -> Void
     let onSave: () -> Void
     let onPin: () -> Void
     let onOCR: () -> Void
     let onMain: () -> Void
+    @State private var showWatermarkPopover = false
+
+    init(
+        model: ShotModel,
+        onCancel: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onSave: @escaping () -> Void,
+        onPin: @escaping () -> Void,
+        onOCR: @escaping () -> Void,
+        onMain: @escaping () -> Void
+    ) {
+        self.model = model
+        self.watermarkStore = model.watermarkStore
+        self.onCancel = onCancel
+        self.onCopy = onCopy
+        self.onSave = onSave
+        self.onPin = onPin
+        self.onOCR = onOCR
+        self.onMain = onMain
+    }
 
     var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 868 {
+            if geometry.size.width >= 900 {
                 singleRow
             } else {
                 twoRows
@@ -524,6 +650,44 @@ struct InlineToolbarView: View {
 
     var actionGroup: some View {
         HStack(spacing: 2) {
+            ToolbarIconButton(
+                icon: "drop.halffull",
+                tooltip: L("水印（单击开关 · ⌥单击或右键编辑）"),
+                isActive: model.isWatermarkEffectivelyActive,
+                size: 30,
+                iconSize: 13.5
+            ) {
+                watermarkStore.markHintSeen()
+                if watermarkStore.isEffectivelyEmpty || NSEvent.modifierFlags.contains(.option) {
+                    showWatermarkPopover = true
+                } else {
+                    model.watermarkEnabledForSession.toggle()
+                }
+            }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                    watermarkStore.markHintSeen()
+                    showWatermarkPopover = true
+                }
+            )
+            .contextMenu {
+                Button(L("编辑水印…")) {
+                    watermarkStore.markHintSeen()
+                    showWatermarkPopover = true
+                }
+                if !watermarkStore.isEffectivelyEmpty {
+                    Button(model.watermarkEnabledForSession ? L("本次关闭水印") : L("本次开启水印")) {
+                        model.watermarkEnabledForSession.toggle()
+                    }
+                }
+            }
+            .popover(isPresented: $showWatermarkPopover, arrowEdge: .top) {
+                WatermarkEditorPopover(
+                    store: watermarkStore,
+                    enabledForSession: $model.watermarkEnabledForSession
+                )
+            }
+
             ToolbarIconButton(icon: "pin", tooltip: L("贴图"), size: 30, iconSize: 13.5, action: onPin)
             ToolbarIconButton(icon: "text.viewfinder", tooltip: L("提取文字"), size: 30, iconSize: 13.5, action: onOCR)
             ToolbarIconButton(icon: "arrow.down.to.line", tooltip: L("保存"), size: 30, iconSize: 13.5, action: onSave)
