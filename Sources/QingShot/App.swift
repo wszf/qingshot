@@ -20,6 +20,11 @@ import Sparkle
             UISnapshots.renderWatermarkSamples(outputDir: dir)
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-auto-color-samples") {
+            let dir = CommandLine.arguments.indices.contains(idx + 1) ? CommandLine.arguments[idx + 1] : ".build/watermark-auto-color"
+            UISnapshots.renderAutoColorSamples(outputDir: dir)
+            return
+        }
         let delegate = AppDelegate(); app.delegate = delegate; app.setActivationPolicy(.regular); app.run()
         withExtendedLifetime(delegate) {}
     }

@@ -402,15 +402,25 @@ struct SettingsShellView: View {
 
                         cardDivider
 
-                        HStack(spacing: 16) {
-                            Text(L("文字颜色"))
-                                .font(Theme.Typography.bodyMedium)
-                                .foregroundStyle(Theme.textPrimary)
-                            WatermarkColorPickerRow(colorHex: $watermarkStore.settings.colorHex)
-                            Spacer()
-                            Toggle(L("轻阴影"), isOn: $watermarkStore.settings.shadow)
-                                .toggleStyle(.switch)
-                                .font(.system(size: 12, weight: .medium))
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("文字颜色"))
+                                        .font(Theme.Typography.bodyMedium)
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(L("根据画面明暗自动选择深色或浅色文字"))
+                                        .font(Theme.Typography.caption)
+                                        .foregroundStyle(Theme.textSecondary)
+                                }
+                                Spacer()
+                                Toggle(L("轻阴影"), isOn: $watermarkStore.settings.shadow)
+                                    .toggleStyle(.switch)
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            WatermarkColorPickerRow(
+                                colorMode: $watermarkStore.settings.colorMode,
+                                colorHex: $watermarkStore.settings.colorHex
+                            )
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)

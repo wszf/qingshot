@@ -39,6 +39,11 @@ enum WatermarkPosition: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum WatermarkColorMode: String, Codable, CaseIterable, Identifiable {
+    case auto, manual
+    var id: String { rawValue }
+}
+
 struct WatermarkSettings: Codable, Equatable {
     var autoApply: Bool = true
     var text: String = ""
@@ -49,6 +54,7 @@ struct WatermarkSettings: Codable, Equatable {
     var margin: Double = 0.02
     var opacity: Double = 0.40
     var fontScale: Double = 0.035
+    var colorMode: WatermarkColorMode = .auto
     var colorHex: UInt32 = 0xFFFFFF
     var shadow: Bool = true
     var tileAngle: Double = -30
@@ -74,6 +80,7 @@ struct WatermarkSettings: Codable, Equatable {
         margin: Double = 0.02,
         opacity: Double = 0.40,
         fontScale: Double = 0.035,
+        colorMode: WatermarkColorMode = .auto,
         colorHex: UInt32 = 0xFFFFFF,
         shadow: Bool = true,
         tileAngle: Double = -30,
@@ -88,6 +95,7 @@ struct WatermarkSettings: Codable, Equatable {
         self.margin = margin
         self.opacity = opacity
         self.fontScale = fontScale
+        self.colorMode = colorMode
         self.colorHex = colorHex
         self.shadow = shadow
         self.tileAngle = tileAngle
@@ -106,6 +114,7 @@ struct WatermarkSettings: Codable, Equatable {
         margin = try c.decodeIfPresent(Double.self, forKey: .margin) ?? d.margin
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
         fontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? d.fontScale
+        colorMode = try c.decodeIfPresent(WatermarkColorMode.self, forKey: .colorMode) ?? .auto
         colorHex = try c.decodeIfPresent(UInt32.self, forKey: .colorHex) ?? d.colorHex
         shadow = try c.decodeIfPresent(Bool.self, forKey: .shadow) ?? d.shadow
         tileAngle = try c.decodeIfPresent(Double.self, forKey: .tileAngle) ?? d.tileAngle
@@ -343,6 +352,163 @@ enum WatermarkLayout {
     }
 }
 
+// MARK: - Auto Color-by-Luminance Sampling (Pure & Unit-Testable)
+
+enum WatermarkAutoColor {
+    struct ResolvedStyle: Equatable {
+        let textHex: UInt32
+        let shadowHex: UInt32
+        let shadowAlpha: CGFloat
+
+        var textColor: NSColor { NSColor(hex: textHex) }
+        var shadowColor: CGColor { NSColor(hex: shadowHex).withAlphaComponent(shadowAlpha).cgColor }
+    }
+
+    static let luminanceThreshold: Double = 0.55
+    static let lightTextStyle = ResolvedStyle(textHex: 0xFFFFFF, shadowHex: 0x000000, shadowAlpha: 0.30)
+    static let darkTextStyle = ResolvedStyle(textHex: 0x1A1A1A, shadowHex: 0xFFFFFF, shadowAlpha: 0.45)
+
+    static func linearize(_ channel: Double) -> Double {
+        let c = min(1.0, max(0.0, channel))
+        return c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+        0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    }
+
+    static func style(forLuminance y: Double) -> ResolvedStyle {
+        y >= luminanceThreshold ? darkTextStyle : lightTextStyle
+    }
+
+    /// Grid-samples relative luminance inside `rect` (top-left pixel coordinates) on an `NSBitmapImageRep`.
+    static func averageLuminance(
+        in bitmap: NSBitmapImageRep,
+        rect: CGRect,
+        gridSteps: Int = 24
+    ) -> Double? {
+        let w = bitmap.pixelsWide
+        let h = bitmap.pixelsHigh
+        guard w > 0, h > 0, gridSteps > 0 else { return nil }
+        let minX = max(0, Int(floor(rect.minX)))
+        let maxX = min(w, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(floor(rect.minY)))
+        let maxY = min(h, Int(ceil(rect.maxY)))
+        let spanX = maxX - minX
+        let spanY = maxY - minY
+        guard spanX > 0, spanY > 0 else { return nil }
+
+        let cols = min(spanX, gridSteps)
+        let rows = min(spanY, gridSteps)
+        var weightedY = 0.0
+        var totalWeight = 0.0
+
+        for r in 0..<rows {
+            let py = min(maxY - 1, minY + Int((Double(r) + 0.5) * Double(spanY) / Double(rows)))
+            for c in 0..<cols {
+                let px = min(maxX - 1, minX + Int((Double(c) + 0.5) * Double(spanX) / Double(cols)))
+                guard let color = bitmap.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+                let a = Double(color.alphaComponent)
+                guard a >= 0.05 else { continue }
+                let y = relativeLuminance(
+                    r: Double(color.redComponent),
+                    g: Double(color.greenComponent),
+                    b: Double(color.blueComponent)
+                )
+                weightedY += y * a
+                totalWeight += a
+            }
+        }
+        guard totalWeight > 0 else { return nil }
+        return weightedY / totalWeight
+    }
+
+    /// Grid-samples relative luminance inside `rect` (top-left pixel coordinates) on a `CGImage`.
+    static func averageLuminance(
+        in cgImage: CGImage,
+        rect: CGRect,
+        gridSteps: Int = 24
+    ) -> Double? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0, gridSteps > 0 else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let clipped = rect.integral.intersection(bounds)
+        guard clipped.width >= 1, clipped.height >= 1,
+              let cropped = cgImage.cropping(to: clipped) else { return nil }
+
+        let sampleW = min(Int(clipped.width), gridSteps)
+        let sampleH = min(Int(clipped.height), gridSteps)
+        guard sampleW > 0, sampleH > 0,
+              let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+
+        var bytes = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: sampleW,
+            height: sampleH,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleW * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+        var weightedY = 0.0
+        var totalWeight = 0.0
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let a = Double(bytes[i + 3]) / 255.0
+            guard a >= 0.05 else { continue }
+            let r = min(1.0, (Double(bytes[i]) / 255.0) / a)
+            let g = min(1.0, (Double(bytes[i + 1]) / 255.0) / a)
+            let b = min(1.0, (Double(bytes[i + 2]) / 255.0) / a)
+            weightedY += relativeLuminance(r: r, g: g, b: b) * a
+            totalWeight += a
+        }
+        guard totalWeight > 0 else { return nil }
+        return weightedY / totalWeight
+    }
+
+    static func resolveStyle(
+        settings: WatermarkSettings,
+        sampleRect: CGRect,
+        samplingBitmap: NSBitmapImageRep?,
+        samplingImage: NSImage?,
+        canvasSize: CGSize
+    ) -> ResolvedStyle {
+        guard settings.colorMode == .auto else {
+            return ResolvedStyle(textHex: settings.colorHex, shadowHex: 0x000000, shadowAlpha: 0.30)
+        }
+        if let bitmap = samplingBitmap,
+           let y = averageLuminance(in: bitmap, rect: sampleRect) {
+            return style(forLuminance: y)
+        }
+        if let img = samplingImage {
+            let imgSize = img.pixelSize
+            if imgSize.width > 0, imgSize.height > 0, canvasSize.width > 0, canvasSize.height > 0 {
+                let sx = imgSize.width / canvasSize.width
+                let sy = imgSize.height / canvasSize.height
+                let mapped = CGRect(
+                    x: sampleRect.minX * sx,
+                    y: sampleRect.minY * sy,
+                    width: sampleRect.width * sx,
+                    height: sampleRect.height * sy
+                )
+                if let rep = img.representations.compactMap({ $0 as? NSBitmapImageRep }).max(by: { $0.pixelsWide < $1.pixelsWide }),
+                   let y = averageLuminance(in: rep, rect: mapped) {
+                    return style(forLuminance: y)
+                }
+                if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                   let y = averageLuminance(in: cg, rect: mapped) {
+                    return style(forLuminance: y)
+                }
+            }
+        }
+        return lightTextStyle
+    }
+}
+
 // MARK: - CoreGraphics / AppKit Watermark Renderer (Top-Left Flipped Coordinates)
 
 enum WatermarkRenderer {
@@ -351,7 +517,9 @@ enum WatermarkRenderer {
         settings: WatermarkSettings,
         logo: NSImage?,
         now: Date = Date(),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        samplingBitmap: NSBitmapImageRep? = nil,
+        samplingImage: NSImage? = nil
     ) {
         let resolvedText = WatermarkLayout.resolveTokens(in: settings.text, now: now, timeZone: timeZone)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -361,26 +529,23 @@ enum WatermarkRenderer {
         guard canvasRect.width >= 1, canvasRect.height >= 1, let nsCtx = NSGraphicsContext.current else { return }
 
         let fontSize = WatermarkLayout.resolvedFontSize(canvasSize: canvasRect.size, fontScale: settings.fontScale)
-        let textColor = NSColor(hex: settings.colorHex)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(2, fontSize * 0.16)
         paragraph.alignment = .left
 
-        let textAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: textColor,
+        let measureAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
             .paragraphStyle: paragraph
         ]
-
-        let attrString: NSAttributedString? = hasText ? NSAttributedString(string: resolvedText, attributes: textAttrs) : nil
-        let measuredTextSize: CGSize? = attrString.map { str in
+        let measuredTextSize: CGSize? = hasText ? {
             let maxW = max(fontSize * 4, canvasRect.width * 0.85)
-            let bounds = str.boundingRect(
+            let bounds = NSAttributedString(string: resolvedText, attributes: measureAttrs).boundingRect(
                 with: NSSize(width: maxW, height: canvasRect.height * 0.85),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]
             )
             return CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
-        }
+        }() : nil
 
         let metrics = WatermarkLayout.unitMetrics(
             canvasSize: canvasRect.size,
@@ -391,19 +556,58 @@ enum WatermarkRenderer {
         )
         guard metrics.totalSize.width > 0, metrics.totalSize.height > 0 else { return }
 
+        let singleFrame: CGRect? = settings.mode == .single ? {
+            let margin = WatermarkLayout.resolvedMargin(canvasSize: canvasRect.size, marginRatio: settings.margin)
+            return WatermarkLayout.singleUnitFrame(
+                canvasSize: canvasRect.size,
+                unitSize: metrics.totalSize,
+                position: settings.position,
+                margin: margin
+            )
+        }() : nil
+
+        let sampleRect: CGRect = {
+            if let frame = singleFrame {
+                let shifted = frame.offsetBy(dx: canvasRect.minX, dy: canvasRect.minY)
+                let clipped = shifted.intersection(canvasRect)
+                return clipped.isEmpty ? canvasRect : clipped
+            }
+            return canvasRect
+        }()
+
+        let resolvedStyle: WatermarkAutoColor.ResolvedStyle = hasText
+            ? WatermarkAutoColor.resolveStyle(
+                settings: settings,
+                sampleRect: sampleRect,
+                samplingBitmap: samplingBitmap,
+                samplingImage: samplingImage,
+                canvasSize: canvasRect.size
+            )
+            : WatermarkAutoColor.lightTextStyle
+
+        let attrString: NSAttributedString? = hasText ? NSAttributedString(
+            string: resolvedText,
+            attributes: [
+                .font: font,
+                .foregroundColor: resolvedStyle.textColor,
+                .paragraphStyle: paragraph
+            ]
+        ) : nil
+
         let cgCtx = nsCtx.cgContext
         let opacity = CGFloat(min(1.0, max(0.05, settings.opacity)))
 
         let shadowBlur = max(1.5, fontSize * 0.15)
         let shadowOffset = CGSize(width: 0, height: -max(1, fontSize * 0.05))
-        let shadowColor = NSColor.black.withAlphaComponent(0.30).cgColor
+        let logoShadowColor = NSColor.black.withAlphaComponent(0.30).cgColor
+        let textShadowColor = resolvedStyle.shadowColor
 
         func drawUnit() {
-            cgCtx.saveGState()
-            if settings.shadow {
-                cgCtx.setShadow(offset: shadowOffset, blur: shadowBlur, color: shadowColor)
-            }
             if let logoRect = metrics.logoRect, let logoImg = effectiveLogo {
+                cgCtx.saveGState()
+                if settings.shadow {
+                    cgCtx.setShadow(offset: shadowOffset, blur: shadowBlur, color: logoShadowColor)
+                }
                 logoImg.draw(
                     in: logoRect,
                     from: .zero,
@@ -412,11 +616,16 @@ enum WatermarkRenderer {
                     respectFlipped: true,
                     hints: [.interpolation: NSImageInterpolation.high]
                 )
+                cgCtx.restoreGState()
             }
             if let textRect = metrics.textRect, let str = attrString {
+                cgCtx.saveGState()
+                if settings.shadow {
+                    cgCtx.setShadow(offset: shadowOffset, blur: shadowBlur, color: textShadowColor)
+                }
                 str.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+                cgCtx.restoreGState()
             }
-            cgCtx.restoreGState()
         }
 
         cgCtx.saveGState()
@@ -426,17 +635,12 @@ enum WatermarkRenderer {
 
         switch settings.mode {
         case .single:
-            let margin = WatermarkLayout.resolvedMargin(canvasSize: canvasRect.size, marginRatio: settings.margin)
-            let frame = WatermarkLayout.singleUnitFrame(
-                canvasSize: canvasRect.size,
-                unitSize: metrics.totalSize,
-                position: settings.position,
-                margin: margin
-            )
-            cgCtx.saveGState()
-            cgCtx.translateBy(x: canvasRect.minX + frame.minX, y: canvasRect.minY + frame.minY)
-            drawUnit()
-            cgCtx.restoreGState()
+            if let frame = singleFrame {
+                cgCtx.saveGState()
+                cgCtx.translateBy(x: canvasRect.minX + frame.minX, y: canvasRect.minY + frame.minY)
+                drawUnit()
+                cgCtx.restoreGState()
+            }
 
         case .tiled:
             let theta = CGFloat(min(80, max(-80, settings.tileAngle))) * .pi / 180

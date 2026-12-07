@@ -57,6 +57,7 @@ struct WatermarkNineGridPicker: View {
 }
 
 struct WatermarkColorPickerRow: View {
+    @Binding var colorMode: WatermarkColorMode
     @Binding var colorHex: UInt32
     @State private var target = WatermarkColorPanelTarget()
 
@@ -64,10 +65,56 @@ struct WatermarkColorPickerRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            let autoSelected = colorMode == .auto
+            Button {
+                colorMode = .auto
+            } label: {
+                HStack(spacing: 4) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(nsColor: NSColor(hex: 0xF5F6F8)))
+                        Circle()
+                            .fill(Color(nsColor: NSColor(hex: 0x1A1D24)))
+                            .mask(
+                                HStack(spacing: 0) {
+                                    Color.clear
+                                    Color.black
+                                }
+                            )
+                    }
+                    .frame(width: 13, height: 13)
+                    .overlay(Circle().stroke(Theme.borderStrong, lineWidth: 0.6))
+
+                    Text(L("自动"))
+                        .font(.system(size: 11, weight: autoSelected ? .semibold : .medium))
+                        .foregroundStyle(autoSelected ? Theme.accent : Theme.textSecondary)
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(autoSelected ? Theme.accentTint : Theme.control)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .strokeBorder(autoSelected ? Theme.accent : Theme.borderHairline, lineWidth: autoSelected ? 1.2 : 0.5)
+                )
+                .padding(.vertical, 1)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help(L("根据画面明暗自动选择深色或浅色文字"))
+
+            Rectangle()
+                .fill(Theme.borderHairline)
+                .frame(width: 0.5, height: 14)
+                .padding(.horizontal, 1)
+
             ForEach(presets, id: \.self) { hex in
-                let selected = colorHex == hex
+                let selected = colorMode == .manual && colorHex == hex
                 let swiftColor = Color(nsColor: NSColor(hex: hex))
                 Button {
+                    colorMode = .manual
                     colorHex = hex
                 } label: {
                     ZStack {
@@ -89,7 +136,7 @@ struct WatermarkColorPickerRow: View {
                 .buttonStyle(.plain)
             }
 
-            let isCustom = !presets.contains(colorHex)
+            let isCustom = colorMode == .manual && !presets.contains(colorHex)
             Button(action: openPanel) {
                 ZStack {
                     if isCustom {
@@ -131,6 +178,7 @@ struct WatermarkColorPickerRow: View {
             let r = UInt32((max(0, min(1, rgb.redComponent)) * 255).rounded())
             let g = UInt32((max(0, min(1, rgb.greenComponent)) * 255).rounded())
             let b = UInt32((max(0, min(1, rgb.blueComponent)) * 255).rounded())
+            colorMode = .manual
             colorHex = (r << 16) | (g << 8) | b
         }
         let panel = NSColorPanel.shared
@@ -486,13 +534,26 @@ struct WatermarkEditorPopover: View {
                         .foregroundStyle(Theme.textTertiary)
                         .frame(width: 34, alignment: .trailing)
                 }
-                HStack(spacing: 8) {
-                    WatermarkColorPickerRow(colorHex: $store.settings.colorHex)
-                    Spacer()
-                    Toggle(L("阴影"), isOn: $store.settings.shadow)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textSecondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(L("文字颜色"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                        Toggle(L("阴影"), isOn: $store.settings.shadow)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    WatermarkColorPickerRow(
+                        colorMode: $store.settings.colorMode,
+                        colorHex: $store.settings.colorHex
+                    )
+                    Text(L("根据画面明暗自动选择深色或浅色文字"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -520,6 +581,52 @@ struct WatermarkEditorPopover: View {
 
     private var popoverDivider: some View {
         Rectangle().fill(Theme.borderHairline).frame(height: 0.5)
+    }
+}
+
+// MARK: - Shared Bottom-Bar Watermark Button (A Mode & Main Window)
+
+struct WatermarkToolbarButton: View {
+    @ObservedObject var model: ShotModel
+    @ObservedObject var watermarkStore: WatermarkStore
+    @Binding var isPresented: Bool
+    var arrowEdge: Edge = .top
+
+    var body: some View {
+        let active = model.isWatermarkEffectivelyActive
+        Button {
+            watermarkStore.markHintSeen()
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "drop.halffull")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(L("水印"))
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(active ? Theme.accentTint : Theme.control)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .strokeBorder(active ? Theme.accentRing : Theme.borderHairline, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L("设置或开关导出水印"))
+        .popover(isPresented: $isPresented, arrowEdge: arrowEdge) {
+            WatermarkEditorPopover(
+                store: watermarkStore,
+                enabledForSession: $model.watermarkEnabledForSession,
+                onOpenSettings: {
+                    isPresented = false
+                    (NSApp.delegate as? AppDelegate)?.openWatermarkSettings()
+                }
+            )
+        }
     }
 }
 

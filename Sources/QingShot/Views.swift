@@ -8,6 +8,7 @@ struct ContentView: View {
     @ObservedObject var shortcuts = ShortcutStore.shared
     @ObservedObject var prefs = PreferencesStore.shared
     @ObservedObject var model: ShotModel
+    @State private var showWatermarkPopover = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -338,12 +339,19 @@ struct ContentView: View {
                 Slider(value: $model.padding, in: 24...160, step: 8)
                     .controlSize(.small)
                     .tint(Theme.accent)
-                    .frame(width: 96)
+                    .frame(width: 88)
                 Text("\(Int(model.padding))")
                     .font(Theme.Typography.mono(11, weight: .medium))
                     .foregroundStyle(Theme.textTertiary)
                     .frame(width: 28, alignment: .trailing)
             }
+            ToolbarDivider(height: 16, horizontalPadding: 2)
+            WatermarkToolbarButton(
+                model: model,
+                watermarkStore: model.watermarkStore,
+                isPresented: $showWatermarkPopover,
+                arrowEdge: .top
+            )
             Spacer()
             Text(L("自适应预览"))
                 .font(.system(size: 11))

@@ -448,40 +448,12 @@ struct PostCaptureEditorView: View {
     }
 
     private var watermarkButton: some View {
-        let active = model.isWatermarkEffectivelyActive
-        return Button {
-            watermarkStore.markHintSeen()
-            showWatermarkPopover.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "drop.halffull")
-                    .font(.system(size: 11.5, weight: .medium))
-                Text(L("水印"))
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-            }
-            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(active ? Theme.accentTint : Theme.control)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                    .strokeBorder(active ? Theme.accentRing : Theme.borderHairline, lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(L("设置或开关导出水印"))
-        .popover(isPresented: $showWatermarkPopover, arrowEdge: .top) {
-            WatermarkEditorPopover(
-                store: watermarkStore,
-                enabledForSession: $model.watermarkEnabledForSession,
-                onOpenSettings: {
-                    showWatermarkPopover = false
-                    (NSApp.delegate as? AppDelegate)?.openWatermarkSettings()
-                }
-            )
-        }
+        WatermarkToolbarButton(
+            model: model,
+            watermarkStore: watermarkStore,
+            isPresented: $showWatermarkPopover,
+            arrowEdge: .top
+        )
     }
 
     var backgrounds: some View {

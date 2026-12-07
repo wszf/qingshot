@@ -37,6 +37,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             margin: 0.03,
             opacity: 0.55,
             fontScale: 0.038,
+            colorMode: .auto,
             colorHex: 0xFFFFFF,
             shadow: true,
             tileAngle: -30,
@@ -142,7 +143,13 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             )
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.specularRing, lineWidth: 0.5))
-            generated.append(render(wmPopover, size: CGSize(width: 312, height: 472), isDark: isDark, to: outURL.appendingPathComponent("watermark-popover-\(suffix).png")))
+            generated.append(render(wmPopover, size: CGSize(width: 312, height: 516), isDark: isDark, to: outURL.appendingPathComponent("watermark-popover-\(suffix).png")))
+
+            // 3d. Main Window (showing bottom bar Backdrop + Padding + Watermark button)
+            let mainWindowView = ContentView(model: model)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+            generated.append(render(mainWindowView, size: CGSize(width: 1080, height: 700), isDark: isDark, to: outURL.appendingPathComponent("main-window-\(suffix).png")))
 
             // 4. Quick Editor Panel A (with demo image + annotations + backdrop + watermark)
             let editorView = PostCaptureEditorView(
@@ -311,8 +318,9 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                     margin: 0.025,
                     opacity: 0.55,
                     fontScale: 0.036,
+                    colorMode: .auto,
                     colorHex: 0x14161A,
-                    shadow: false
+                    shadow: true
                 ),
                 nil
             ),
@@ -341,6 +349,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                     mode: .tiled,
                     opacity: 0.22,
                     fontScale: 0.032,
+                    colorMode: .manual,
                     colorHex: 0x0D8A72,
                     shadow: false,
                     tileAngle: -30,
@@ -356,6 +365,7 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                     mode: .tiled,
                     opacity: 0.28,
                     fontScale: 0.032,
+                    colorMode: .manual,
                     colorHex: 0xFFFFFF,
                     shadow: true,
                     tileAngle: -28,
@@ -384,6 +394,142 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         }
         print("Rendered \(written.count) watermark samples to \(outURL.path):")
         for line in written { print("  \(line)") }
+    }
+
+    static func renderAutoColorSamples(outputDir: String) {
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        } catch {
+            fputs("Failed to create auto-color sample directory: \(error)\n", stderr)
+            exit(1)
+        }
+
+        let lightDemo = Renderer.demo()
+        let darkDemo = makeDarkDemoImage()
+        let splitDemo = makeSplitContrastDemoImage()
+        let fixedDate = Date()
+
+        let samples: [(name: String, image: NSImage, wm: WatermarkSettings)] = [
+            (
+                "01-light-canvas-auto-single.png",
+                lightDemo,
+                WatermarkSettings(
+                    text: "内部评审稿 · {date}",
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.025,
+                    opacity: 0.45,
+                    fontScale: 0.036,
+                    colorMode: .auto,
+                    shadow: true
+                )
+            ),
+            (
+                "02-dark-canvas-auto-single.png",
+                darkDemo,
+                WatermarkSettings(
+                    text: "内部评审稿 · {date}",
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.025,
+                    opacity: 0.45,
+                    fontScale: 0.04,
+                    colorMode: .auto,
+                    shadow: true
+                )
+            ),
+            (
+                "03-light-canvas-manual-white.png",
+                lightDemo,
+                WatermarkSettings(
+                    text: "内部评审稿 · {date}",
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.025,
+                    opacity: 0.45,
+                    fontScale: 0.036,
+                    colorMode: .manual,
+                    colorHex: 0xFFFFFF,
+                    shadow: true
+                )
+            ),
+            (
+                "04-split-canvas-auto-single-br.png",
+                splitDemo,
+                WatermarkSettings(
+                    text: "内部评审稿 · {date}",
+                    mode: .single,
+                    position: .bottomRight,
+                    margin: 0.03,
+                    opacity: 0.50,
+                    fontScale: 0.04,
+                    colorMode: .auto,
+                    shadow: true
+                )
+            ),
+            (
+                "05-split-canvas-auto-tiled.png",
+                splitDemo,
+                WatermarkSettings(
+                    text: "内部资料 · {date}",
+                    mode: .tiled,
+                    opacity: 0.35,
+                    fontScale: 0.036,
+                    colorMode: .auto,
+                    shadow: true,
+                    tileAngle: -30,
+                    tileSpacing: 1.2
+                )
+            )
+        ]
+
+        var written: [String] = []
+        for s in samples {
+            let img = Renderer.render(
+                s.image,
+                marks: [],
+                backdrop: .none,
+                padding: 0,
+                watermark: s.wm,
+                watermarkLogo: nil,
+                watermarkNow: fixedDate
+            )
+            let url = outURL.appendingPathComponent(s.name)
+            if let data = img.png {
+                try? data.write(to: url, options: .atomic)
+                written.append("\(s.name) (\(data.count / 1024) KB)")
+            }
+        }
+        print("Rendered \(written.count) auto-color samples to \(outURL.path):")
+        for line in written { print("  \(line)") }
+    }
+
+    private static func makeSplitContrastDemoImage() -> NSImage {
+        Renderer.bitmap(size: CGSize(width: 960, height: 540)) {
+            // Top dark half (Y ≈ 0.015), bottom light half (Y ≈ 0.94)
+            NSColor(hex: 0x181B22).setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 0, width: 960, height: 270)).fill()
+            NSColor(hex: 0xF7F8FA).setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 270, width: 960, height: 270)).fill()
+            let topAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 28, weight: .bold),
+                .foregroundColor: NSColor(hex: 0xF2F4F8)
+            ]
+            (L("深色画面对照") as NSString).draw(at: CGPoint(x: 48, y: 64), withAttributes: topAttrs)
+            NSColor(hex: 0x262B36).setFill()
+            NSBezierPath(roundedRect: CGRect(x: 48, y: 120, width: 420, height: 18), xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: CGRect(x: 48, y: 156, width: 320, height: 18), xRadius: 6, yRadius: 6).fill()
+
+            let botAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 28, weight: .bold),
+                .foregroundColor: NSColor(hex: 0x14161A)
+            ]
+            (L("浅色画面对照") as NSString).draw(at: CGPoint(x: 48, y: 318), withAttributes: botAttrs)
+            NSColor(hex: 0xE2E5EB).setFill()
+            NSBezierPath(roundedRect: CGRect(x: 48, y: 374, width: 420, height: 18), xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: CGRect(x: 48, y: 410, width: 320, height: 18), xRadius: 6, yRadius: 6).fill()
+        }
     }
 
     private static func makeSampleEmblemLogo() -> NSImage {

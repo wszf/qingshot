@@ -38,6 +38,9 @@ extension NSImage {
 enum Renderer {
     // All editing coordinates use physical image pixels with a top-left origin.
     static func bitmap(size: CGSize, draw: () -> Void) -> NSImage {
+        bitmapWithRep(size: size) { _ in draw() }
+    }
+    static func bitmapWithRep(size: CGSize, draw: (NSBitmapImageRep) -> Void) -> NSImage {
         let w = max(1,Int(size.width)), h = max(1,Int(size.height))
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         rep.size = CGSize(width: w,height: h)
@@ -46,7 +49,7 @@ enum Renderer {
         let ctx = NSGraphicsContext.current!.cgContext
         ctx.translateBy(x: 0,y: CGFloat(h)); ctx.scaleBy(x: 1,y: -1)
         NSGraphicsContext.current = NSGraphicsContext(cgContext:ctx,flipped:true)
-        draw()
+        draw(rep)
         NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: rep.size); image.addRepresentation(rep); return image
     }
@@ -90,7 +93,7 @@ enum Renderer {
         watermarkNow: Date = Date()
     ) -> NSImage {
         let s = image.pixelSize, pad = backdrop == .none ? 0 : padding
-        return bitmap(size:CGSize(width:s.width+pad*2,height:s.height+pad*2)) {
+        return bitmapWithRep(size:CGSize(width:s.width+pad*2,height:s.height+pad*2)) { rep in
             let full = CGRect(x:0,y:0,width:s.width+pad*2,height:s.height+pad*2)
             if backdrop != .none { NSGradient(colors:backdrop.colors)!.draw(in:full,angle:35) }
             NSGraphicsContext.saveGraphicsState()
@@ -105,7 +108,14 @@ enum Renderer {
             drawImage(image,in:rect); for m in marks { drawMark(m) }
             NSGraphicsContext.restoreGraphicsState()
             if let watermark {
-                WatermarkRenderer.draw(in: full, settings: watermark, logo: watermarkLogo, now: watermarkNow)
+                NSGraphicsContext.current?.cgContext.flush()
+                WatermarkRenderer.draw(
+                    in: full,
+                    settings: watermark,
+                    logo: watermarkLogo,
+                    now: watermarkNow,
+                    samplingBitmap: rep
+                )
             }
         }
     }

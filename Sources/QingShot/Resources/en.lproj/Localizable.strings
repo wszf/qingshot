@@ -351,3 +351,5 @@
 "设置或开关导出水印" = "Configure or toggle export watermark";
 "设置里可更改自动添加" = "Change auto-apply default in Settings";
 "阴影" = "Shadow";
+"自动" = "Auto";
+"根据画面明暗自动选择深色或浅色文字" = "Automatically pick dark or light text from the area under the watermark";

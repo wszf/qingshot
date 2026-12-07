@@ -389,12 +389,16 @@ import Vision
         let resolvedTokens = WatermarkLayout.resolveTokens(in: "Draft {date} / {time} / {datetime}", now: fixedDate, timeZone: fixedTZ)
         check(resolvedTokens == "Draft 2026-12-07 / 09:05 / 2026-12-07 09:05", "Watermark date/time tokens resolve deterministically")
         let defaultWM = WatermarkSettings()
-        check(defaultWM.autoApply == true && defaultWM.text.isEmpty && defaultWM.isEffectivelyEmpty(hasAvailableLogo: false), "WatermarkSettings defaults to autoApply=true and empty content")
+        check(defaultWM.autoApply == true && defaultWM.colorMode == .auto && defaultWM.text.isEmpty && defaultWM.isEffectivelyEmpty(hasAvailableLogo: false), "WatermarkSettings defaults to autoApply=true, colorMode=.auto, and empty content")
         let whitespaceWM = WatermarkSettings(text: "   \n\t  ")
         check(whitespaceWM.isEffectivelyEmpty(hasAvailableLogo: false) && !whitespaceWM.isEffectivelyEmpty(hasAvailableLogo: true), "Watermark isEffectivelyEmpty treats whitespace-only text as empty unless logo exists")
-        let customWM = WatermarkSettings(autoApply: false, text: "Internal {date}", logoFileName: "logo.png", logoScale: 0.2, mode: .tiled, position: .topLeft, margin: 0.05, opacity: 0.35, fontScale: 0.05, colorHex: 0x0D8A72, shadow: false, tileAngle: -45, tileSpacing: 1.5)
+        let customWM = WatermarkSettings(autoApply: false, text: "Internal {date}", logoFileName: "logo.png", logoScale: 0.2, mode: .tiled, position: .topLeft, margin: 0.05, opacity: 0.35, fontScale: 0.05, colorMode: .manual, colorHex: 0x0D8A72, shadow: false, tileAngle: -45, tileSpacing: 1.5)
         let roundTrippedWM = try? JSONDecoder().decode(WatermarkSettings.self, from: JSONEncoder().encode(customWM))
-        check(roundTrippedWM == customWM, "WatermarkSettings Codable round-trip preserves all fields")
+        check(roundTrippedWM == customWM && roundTrippedWM?.colorMode == .manual, "WatermarkSettings Codable round-trip preserves all fields including colorMode")
+        // Legacy JSON without colorMode field decodes to .auto
+        let legacyJSON = #"{"autoApply":true,"text":"Legacy","logoScale":0.14,"mode":"single","position":"bottomRight","margin":0.02,"opacity":0.4,"fontScale":0.035,"colorHex":16777215,"shadow":true,"tileAngle":-30,"tileSpacing":1.2}"#.data(using: .utf8)!
+        let decodedLegacyWM = try? JSONDecoder().decode(WatermarkSettings.self, from: legacyJSON)
+        check(decodedLegacyWM?.colorMode == .auto && decodedLegacyWM?.text == "Legacy", "WatermarkSettings decodes legacy JSON without colorMode as .auto")
         // Nine-grid placement & edge clamp
         let canvas9 = CGSize(width: 1000, height: 600)
         let unit9 = CGSize(width: 120, height: 40)
@@ -458,13 +462,13 @@ import Vision
             }
             return totalDiff
         }
-        let brWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.8, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: true)
+        let brWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.8, fontScale: 0.08, colorMode: .manual, colorHex: 0xFFFFFF, shadow: true)
         let brRendered = Renderer.render(solidCanvas, marks: [], watermark: brWM)
         let brDiff = regionHasDiff(plainRender, brRendered, rect: CGRect(x: 160, y: 220, width: 230, height: 75))
         let tlDiff = regionHasDiff(plainRender, brRendered, rect: CGRect(x: 5, y: 5, width: 100, height: 60))
         check(brDiff > 10 && tlDiff < 0.01, "Single bottom-right text watermark draws only in bottom-right region")
-        let lowOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.2, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: false)
-        let highOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.9, fontScale: 0.08, colorHex: 0xFFFFFF, shadow: false)
+        let lowOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.2, fontScale: 0.08, colorMode: .manual, colorHex: 0xFFFFFF, shadow: false)
+        let highOpWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.9, fontScale: 0.08, colorMode: .manual, colorHex: 0xFFFFFF, shadow: false)
         let lowDiff = regionHasDiff(plainRender, Renderer.render(solidCanvas, marks: [], watermark: lowOpWM), rect: CGRect(x: 160, y: 220, width: 230, height: 75))
         let highDiff = regionHasDiff(plainRender, Renderer.render(solidCanvas, marks: [], watermark: highOpWM), rect: CGRect(x: 160, y: 220, width: 230, height: 75))
         check(highDiff > lowDiff * 2.0, "Watermark opacity controls rendered pixel intensity")
@@ -475,16 +479,99 @@ import Vision
         let logoWM = WatermarkSettings(text: "", logoFileName: "logo.png", logoScale: 0.2, mode: .single, position: .topLeft, margin: 0.04, opacity: 0.85)
         let logoRendered = Renderer.render(solidCanvas, marks: [], watermark: logoWM, watermarkLogo: sampleLogo)
         check(regionHasDiff(plainRender, logoRendered, rect: CGRect(x: 5, y: 5, width: 90, height: 90)) > 10, "Single Logo watermark renders at top-left")
-        let tiledWM = WatermarkSettings(text: "INTERNAL", mode: .tiled, opacity: 0.6, fontScale: 0.07, colorHex: 0xFFFFFF, tileAngle: -30, tileSpacing: 0.8)
+        let tiledWM = WatermarkSettings(text: "INTERNAL", mode: .tiled, opacity: 0.6, fontScale: 0.07, colorMode: .manual, colorHex: 0xFFFFFF, tileAngle: -30, tileSpacing: 0.8)
         let tiledRendered = Renderer.render(solidCanvas, marks: [], watermark: tiledWM)
         check(regionHasDiff(plainRender, tiledRendered, rect: CGRect(x: 0, y: 0, width: 200, height: 150)) > 5
             && regionHasDiff(plainRender, tiledRendered, rect: CGRect(x: 200, y: 150, width: 200, height: 150)) > 5, "Tiled watermark draws across multiple canvas quadrants")
         // Backdrop + padding: watermark can land inside the padding area of the full canvas
         let paddedBase = Renderer.render(solidCanvas, marks: [], backdrop: .ink, padding: 80)
-        let paddedWM = WatermarkSettings(text: "SIGN", mode: .single, position: .bottomRight, margin: 0.02, opacity: 0.9, fontScale: 0.06, colorHex: 0xFFFFFF)
+        let paddedWM = WatermarkSettings(text: "SIGN", mode: .single, position: .bottomRight, margin: 0.02, opacity: 0.9, fontScale: 0.06, colorMode: .manual, colorHex: 0xFFFFFF)
         let paddedWithWM = Renderer.render(solidCanvas, marks: [], backdrop: .ink, padding: 80, watermark: paddedWM)
         let padBottomBand = CGRect(x: 380, y: paddedBase.pixelSize.height - 75, width: 175, height: 70)
         check(regionHasDiff(paddedBase, paddedWithWM, rect: padBottomBand) > 5, "Watermark renders over full canvas including backdrop padding")
+        // Watermark Auto Color-by-Luminance self-tests
+        func regionSignedLumaDelta(_ base: NSImage, _ target: NSImage, rect: CGRect) -> Double {
+            guard let repA = NSBitmapImageRep(data: base.png!), let repB = NSBitmapImageRep(data: target.png!) else { return 0 }
+            var delta = 0.0
+            for y in Int(rect.minY)..<Int(rect.maxY) {
+                for x in Int(rect.minX)..<Int(rect.maxX) {
+                    guard let ca = repA.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let cb = repB.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let la = WatermarkAutoColor.relativeLuminance(r: Double(ca.redComponent), g: Double(ca.greenComponent), b: Double(ca.blueComponent))
+                    let lb = WatermarkAutoColor.relativeLuminance(r: Double(cb.redComponent), g: Double(cb.greenComponent), b: Double(cb.blueComponent))
+                    delta += (lb - la)
+                }
+            }
+            return delta
+        }
+        check(WatermarkAutoColor.style(forLuminance: 0.95) == WatermarkAutoColor.darkTextStyle && WatermarkAutoColor.style(forLuminance: 0.10) == WatermarkAutoColor.lightTextStyle, "WatermarkAutoColor picks dark text on bright luminance and light text on dark luminance")
+        let whiteCanvas = Renderer.bitmap(size: CGSize(width: 400, height: 300)) {
+            NSColor.white.setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 0, width: 400, height: 300)).fill()
+        }
+        let whitePlain = Renderer.render(whiteCanvas, marks: [])
+        let autoSingleWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.85, fontScale: 0.08, colorMode: .auto, shadow: true)
+        let whiteAutoRendered = Renderer.render(whiteCanvas, marks: [], watermark: autoSingleWM)
+        let brRegion = CGRect(x: 140, y: 210, width: 255, height: 85)
+        check(regionSignedLumaDelta(whitePlain, whiteAutoRendered, rect: brRegion) < -5.0, "Auto color on pure white canvas darkens watermark region (dark text)")
+        let darkAutoRendered = Renderer.render(solidCanvas, marks: [], watermark: autoSingleWM)
+        check(regionSignedLumaDelta(plainRender, darkAutoRendered, rect: brRegion) > 5.0, "Auto color on dark canvas lightens watermark region (light text)")
+        // Split canvas: top half black, bottom half white
+        let splitCanvas = Renderer.bitmap(size: CGSize(width: 400, height: 300)) {
+            NSColor.black.setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 0, width: 400, height: 150)).fill()
+            NSColor.white.setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 150, width: 400, height: 150)).fill()
+        }
+        let splitPlain = Renderer.render(splitCanvas, marks: [])
+        let splitAutoBR = Renderer.render(splitCanvas, marks: [], watermark: autoSingleWM)
+        check(regionSignedLumaDelta(splitPlain, splitAutoBR, rect: brRegion) < -5.0, "Auto color single bottom-right on top-black/bottom-white split canvas picks dark text from bottom-white region")
+        let autoTopLeftWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .topLeft, margin: 0.03, opacity: 0.85, fontScale: 0.08, colorMode: .auto, shadow: true)
+        let splitAutoTL = Renderer.render(splitCanvas, marks: [], watermark: autoTopLeftWM)
+        check(regionSignedLumaDelta(splitPlain, splitAutoTL, rect: CGRect(x: 5, y: 5, width: 255, height: 85)) > 5.0, "Auto color single top-left on top-black/bottom-white split canvas picks light text from top-black region")
+        // Tiled on split canvas draws across all 4 quadrants using whole-canvas average (with default shadow visible on both halves)
+        let autoTiledShadowWM = WatermarkSettings(text: "INTERNAL", mode: .tiled, opacity: 0.7, fontScale: 0.07, colorMode: .auto, shadow: true, tileAngle: -30, tileSpacing: 0.8)
+        let splitTiled = Renderer.render(splitCanvas, marks: [], watermark: autoTiledShadowWM)
+        check(regionHasDiff(splitPlain, splitTiled, rect: CGRect(x: 0, y: 0, width: 200, height: 150)) > 2
+            && regionHasDiff(splitPlain, splitTiled, rect: CGRect(x: 200, y: 0, width: 200, height: 150)) > 2
+            && regionHasDiff(splitPlain, splitTiled, rect: CGRect(x: 0, y: 150, width: 200, height: 150)) > 2
+            && regionHasDiff(splitPlain, splitTiled, rect: CGRect(x: 200, y: 150, width: 200, height: 150)) > 2, "Auto color tiled watermark on split canvas draws across all four quadrants")
+        // Clearly bright canvas (75% white, 25% mid-gray) tiled uses dark text consistently across both regions
+        let autoTiledWM = WatermarkSettings(text: "INTERNAL", mode: .tiled, opacity: 0.7, fontScale: 0.07, colorMode: .auto, shadow: false, tileAngle: -30, tileSpacing: 0.8)
+        let mostlyLightCanvas = Renderer.bitmap(size: CGSize(width: 400, height: 300)) {
+            NSColor(hex: 0x787878).setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 0, width: 400, height: 75)).fill()
+            NSColor.white.setFill()
+            NSBezierPath(rect: CGRect(x: 0, y: 75, width: 400, height: 225)).fill()
+        }
+        let mostlyLightPlain = Renderer.render(mostlyLightCanvas, marks: [])
+        let mostlyLightTiled = Renderer.render(mostlyLightCanvas, marks: [], watermark: autoTiledWM)
+        check(regionSignedLumaDelta(mostlyLightPlain, mostlyLightTiled, rect: CGRect(x: 0, y: 0, width: 400, height: 75)) < -1.0
+            && regionSignedLumaDelta(mostlyLightPlain, mostlyLightTiled, rect: CGRect(x: 0, y: 150, width: 400, height: 150)) < -3.0, "Auto color tiled watermark on bright canvas uses one shared dark text color across all tiles")
+        // Manual white on pure white canvas stays white (not overridden by auto)
+        let manualWhiteWM = WatermarkSettings(text: "CONFIDENTIAL", mode: .single, position: .bottomRight, margin: 0.03, opacity: 0.85, fontScale: 0.08, colorMode: .manual, colorHex: 0xFFFFFF, shadow: false)
+        let whiteManualRendered = Renderer.render(whiteCanvas, marks: [], watermark: manualWhiteWM)
+        check(regionHasDiff(whitePlain, whiteManualRendered, rect: brRegion) < 0.01, "Manual white text on white canvas is not overridden by auto color")
+        // Solid-color Logo + auto (no text) preserves original hue (never recolored to gray/black/white)
+        let redLogo = Renderer.bitmap(size: CGSize(width: 64, height: 64)) {
+            NSColor(hex: 0xE53935).setFill()
+            NSBezierPath(ovalIn: CGRect(x: 4, y: 4, width: 56, height: 56)).fill()
+        }
+        let autoLogoOnlyWM = WatermarkSettings(text: "", logoFileName: "logo.png", logoScale: 0.25, mode: .single, position: .topLeft, margin: 0.04, opacity: 0.9, colorMode: .auto, shadow: false)
+        let whiteAutoLogo = Renderer.render(whiteCanvas, marks: [], watermark: autoLogoOnlyWM, watermarkLogo: redLogo)
+        let logoRep = NSBitmapImageRep(data: whiteAutoLogo.png!)!
+        var foundRedLogoPixel = false
+        for y in 15..<85 {
+            for x in 15..<85 {
+                if let c = logoRep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   c.redComponent > 0.75 && (c.redComponent - c.greenComponent) > 0.45 && (c.redComponent - c.blueComponent) > 0.45 {
+                    foundRedLogoPixel = true
+                    break
+                }
+            }
+            if foundRedLogoPixel { break }
+        }
+        check(foundRedLogoPixel, "Auto color does not recolor Logo image (original red hue preserved on white canvas)")
         // Watermark Stage 2: WatermarkStore persistence, Logo copy & source-delete resilience, and resetStoredPreferences
         let wmSuite = "qingshot.watermark-store.self-test"
         let wmDefaults = UserDefaults(suiteName: wmSuite)!

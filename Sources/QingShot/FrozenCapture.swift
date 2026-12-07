@@ -923,7 +923,12 @@ final class FrozenOverlayView: NSView {
             for mark in model.marks { Renderer.drawMark(mark) }
             if let draft { Renderer.drawMark(draft) }
             if let wm = model.activeWatermarkSettings, imgSize.width > 0, imgSize.height > 0 {
-                WatermarkRenderer.draw(in: CGRect(origin: .zero, size: imgSize), settings: wm, logo: model.watermarkStore.cachedLogo)
+                WatermarkRenderer.draw(
+                    in: CGRect(origin: .zero, size: imgSize),
+                    settings: wm,
+                    logo: model.watermarkStore.cachedLogo,
+                    samplingImage: model.image
+                )
             }
             NSGraphicsContext.restoreGraphicsState()
         }
