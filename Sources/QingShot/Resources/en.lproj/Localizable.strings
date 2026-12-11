@@ -430,3 +430,14 @@
 "倒计时" = "Countdown";
 "录完后显示结果浮窗" = "Show Result Panel After Saving";
 "录完后在 Finder 中显示" = "Reveal in Finder After Saving";
+"屏幕录制 · 拖拽框选区域 · 单击窗口 · 双击整屏 · Esc 取消" = "Screen Recording · Drag to select area · Click a window · Double-click for full screen · Esc to cancel";
+"屏幕录制 · 单击选择要录制的窗口 · Esc 取消" = "Screen Recording · Click a window to record · Esc to cancel";
+"正在准备录屏…" = "Preparing screen recording…";
+"正在停止录屏…" = "Stopping recording…";
+"已取消录屏选区" = "Recording selection cancelled";
+"上一次录屏仍在保存，请稍候" = "Previous recording is still saving. Please wait.";
+"正在进行截图或识别，请稍后再试" = "A screenshot or OCR task is in progress. Try again shortly.";
+"录屏模块尚未就绪，请稍后再试" = "Screen recording is not ready yet. Please try again.";
+"无法启动屏幕录制" = "Unable to Start Screen Recording";
+"获取屏幕画面失败，请确认已在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 QingShot（授权后需重启应用）。\n\n详细信息：{0}" = "Could not capture the screen. Allow QingShot in System Settings → Privacy & Security → Screen & System Audio Recording, then restart the app.\n\nDetails: {0}";
+"开始录制 · {0} 停止" = "Recording started · {0} to stop";

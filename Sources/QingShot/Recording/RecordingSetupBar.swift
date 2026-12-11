@@ -90,7 +90,7 @@ enum RecordingSetupBarLayout {
         p.sharingType = .none
         p.isReleasedWhenClosed = false
         p.isMovableByWindowBackground = true
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.onCancel = onCancel
         p.onStart = onStart

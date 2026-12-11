@@ -826,6 +826,98 @@ final class FrozenOverlayView: NSView {
             return
         }
         if mode == "area" { drawArea() } else { drawWindows() }
+        if RecordingOverlayBannerStyle.shouldDrawRecordingBorder(purpose: purpose) {
+            Self.drawRecordingScreenBorder(in: bounds)
+        }
+        if RecordingOverlayBannerStyle.shouldShowTopBanner(purpose: purpose) {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            Self.drawRecordingTopBanner(in: bounds, mode: mode, isDark: isDark)
+        }
+    }
+
+    static func drawRecordingScreenBorder(in bounds: NSRect) {
+        let insetRect = bounds.insetBy(dx: 1, dy: 1)
+        guard insetRect.width > 2, insetRect.height > 2 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSColor(hex: 0xE5484D, alpha: 0.72).setStroke()
+        let border = NSBezierPath(rect: insetRect)
+        border.lineWidth = 2.0
+        border.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    static func drawRecordingTopBanner(in bounds: NSRect, mode: String, isDark: Bool) {
+        let text = RecordingOverlayBannerStyle.topBannerText(mode: mode)
+        let textColor = isDark ? NSColor(hex: 0xF2F4F8) : NSColor(hex: 0x14161A)
+        let fillColor = isDark
+            ? NSColor(hex: 0x222429, alpha: 0.88)
+            : NSColor(hex: 0xFCFCFD, alpha: 0.90)
+        let strokeColor = isDark
+            ? NSColor(hex: 0xE5484D, alpha: 0.55)
+            : NSColor(hex: 0xE5484D, alpha: 0.45)
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: textColor
+        ]
+        let textSize = (text as NSString).size(withAttributes: attrs)
+        let dotDiameter: CGFloat = 10
+        let haloDiameter: CGFloat = 18
+        let padLeft: CGFloat = 14
+        let padRight: CGFloat = 18
+        let gap: CGFloat = 9
+        let pillH: CGFloat = 42
+        let pillW = min(bounds.width - 32, padLeft + haloDiameter + gap + textSize.width + padRight)
+        let pillRect = NSRect(
+            x: ((bounds.width - pillW) / 2).rounded(),
+            y: min(44, max(20, bounds.height * 0.045)),
+            width: pillW,
+            height: pillH
+        )
+
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.45 : 0.22)
+        shadow.shadowBlurRadius = 16
+        shadow.shadowOffset = NSSize(width: 0, height: -5)
+        shadow.set()
+
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2)
+        fillColor.setFill()
+        pillPath.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSGraphicsContext.saveGraphicsState()
+        strokeColor.setStroke()
+        pillPath.lineWidth = 1.0
+        pillPath.stroke()
+
+        // Prominent recording red dot + soft outer halo
+        let dotCenterX = pillRect.minX + padLeft + haloDiameter / 2
+        let dotCenterY = pillRect.midY
+        NSColor(hex: 0xE5484D, alpha: 0.24).setFill()
+        NSBezierPath(ovalIn: NSRect(
+            x: dotCenterX - haloDiameter / 2,
+            y: dotCenterY - haloDiameter / 2,
+            width: haloDiameter,
+            height: haloDiameter
+        )).fill()
+        NSColor(hex: 0xE5484D).setFill()
+        NSBezierPath(ovalIn: NSRect(
+            x: dotCenterX - dotDiameter / 2,
+            y: dotCenterY - dotDiameter / 2,
+            width: dotDiameter,
+            height: dotDiameter
+        )).fill()
+
+        let textX = pillRect.minX + padLeft + haloDiameter + gap
+        let textY = pillRect.midY - textSize.height / 2
+        let maxTextW = max(20, pillRect.maxX - textX - padRight + 4)
+        (text as NSString).draw(
+            in: NSRect(x: textX, y: textY, width: maxTextW, height: textSize.height + 2),
+            withAttributes: attrs
+        )
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawArea() {
@@ -883,19 +975,20 @@ final class FrozenOverlayView: NSView {
         if let cursor = cursorPoint {
             drawCrosshairs(at: cursor)
             drawLoupe(at: cursor)
-            if purpose == .recording {
-                drawBottomHint(items: [
-                    (L("拖动"), L("选择录制区域")),
-                    (L("双击"), L("录制整屏")),
-                    ("Esc", L("取消"))
-                ])
-            } else {
-                drawBottomHint(items: [
-                    (L("拖动"), L("自由框选")),
-                    ("C", L("复制色值")),
-                    ("Esc", L("取消"))
-                ])
-            }
+        }
+        if RecordingOverlayBannerStyle.shouldAlwaysShowBottomHint(purpose: purpose) {
+            drawBottomHint(items: [
+                (L("拖动"), L("选择录制区域")),
+                (L("单击"), L("窗口")),
+                (L("双击"), L("录制整屏")),
+                ("Esc", L("取消"))
+            ])
+        } else if cursorPoint != nil {
+            drawBottomHint(items: [
+                (L("拖动"), L("自由框选")),
+                ("C", L("复制色值")),
+                ("Esc", L("取消"))
+            ])
         }
     }
 
@@ -1073,18 +1166,16 @@ final class FrozenOverlayView: NSView {
                 drawBadge(leading: title, trailing: dimText, near: rect, above: true, showWindowIcon: true)
             }
         }
-        if cursorPoint != nil {
-            if purpose == .recording {
-                drawBottomHint(items: [
-                    (L("单击"), L("选择录制窗口")),
-                    ("Esc", L("取消"))
-                ])
-            } else {
-                drawBottomHint(items: [
-                    (L("单击"), L("截取当前窗口")),
-                    ("Esc", L("取消"))
-                ])
-            }
+        if RecordingOverlayBannerStyle.shouldAlwaysShowBottomHint(purpose: purpose) {
+            drawBottomHint(items: [
+                (L("单击"), L("选择录制窗口")),
+                ("Esc", L("取消"))
+            ])
+        } else if cursorPoint != nil {
+            drawBottomHint(items: [
+                (L("单击"), L("截取当前窗口")),
+                ("Esc", L("取消"))
+            ])
         }
     }
 

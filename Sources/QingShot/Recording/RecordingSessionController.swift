@@ -56,6 +56,7 @@ import ScreenCaptureKit
     private let hudPanel = RecordingHUDPanel()
     private let hudModel = RecordingHUDModel()
     private let resultPanel = RecordingResultPanelController()
+    private let toastPanel = RecordingToastPanel()
 
     private var recorder: ScreenRecorder?
     private var tempSessionDir: URL?
@@ -91,45 +92,84 @@ import ScreenCaptureKit
     // MARK: - Entry & Selection
 
     func startFlow(initialMode: String = "area") {
-        if state.isRecordingOrPaused {
+        let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+        let action = RecordingStartPolicy.evaluate(
+            state: state,
+            modelBusy: shotModel?.busy ?? false,
+            hasScreenPermission: true
+        )
+        switch action {
+        case .stopActiveRecording:
+            toastPanel.show(kind: .saving, text: L("正在停止录屏…"), on: mouseScreen, autoDismissAfter: 2.0)
             stop()
             return
+        case .cancelPreparing:
+            cancelPreparing(showToast: true)
+            return
+        case .blockedSaving:
+            toastPanel.show(kind: .warning, text: L("上一次录屏仍在保存，请稍候"), on: mouseScreen, autoDismissAfter: 2.5)
+            shotModel?.status = L("上一次录屏仍在保存，请稍候")
+            return
+        case .blockedModelBusy:
+            toastPanel.show(kind: .warning, text: L("正在进行截图或识别，请稍后再试"), on: mouseScreen, autoDismissAfter: 2.5)
+            shotModel?.status = L("正在进行截图或识别，请稍后再试")
+            return
+        case .recoverFromFailed:
+            finishCleanup()
+        case .blockedNoPermission, .proceed:
+            break
         }
-        if state.isPreparingOverlay {
-            cancelPreparing()
+
+        guard let model = shotModel else {
+            toastPanel.show(kind: .warning, text: L("录屏模块尚未就绪，请稍后再试"), on: mouseScreen, autoDismissAfter: 2.5)
             return
         }
-        guard state == .idle || isFailedState else { return }
-        guard let model = shotModel else { return }
-        guard !model.busy else { return }
         guard model.ensureScreenCaptureAccess() else { return }
 
+        // Show immediate visible feedback BEFORE hiding windows or freezing screens.
+        // Do NOT call NSApp.hide(nil) so the preparing toast stays visible; FrozenCapture excludes ownPID.
+        toastPanel.show(kind: .preparing, text: L("正在准备录屏…"), on: mouseScreen, autoDismissAfter: nil)
         transition(to: .selecting)
         wasMainWindowVisibleBeforeRecording = model.window?.isVisible ?? false
         model.postCapture.close()
         resultPanel.close()
         model.window?.orderOut(nil)
         model.pins.forEach { $0.orderOut(nil) }
-        NSApp.hide(nil)
-        model.status = L("拖动选择录制区域 · 单击窗口 · 双击录制整屏 · Esc 取消")
+        model.status = L("正在准备录屏…")
 
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            // Short yield so the ordered-out main window leaves the compositor before freezing.
+            try? await Task.sleep(nanoseconds: 90_000_000)
             guard let self, self.state == .selecting else { return }
             do {
                 let snapshot = try await FrozenCapture.take()
+                guard self.state == .selecting else { return }
                 self.lastSnapshot = snapshot
                 self.mainDisplayHeight = snapshot.mainDisplayHeight
-                NSApp.unhide(nil)
+                self.toastPanel.dismiss()
                 NSApp.activate(ignoringOtherApps: true)
+                self.shotModel?.status = L("拖动选择录制区域 · 单击窗口 · 双击录制整屏 · Esc 取消")
                 self.launchFrozenSelector(snapshot: snapshot, mode: initialMode)
             } catch {
-                NSApp.unhide(nil)
+                self.toastPanel.dismiss()
                 self.restoreWindowAndPins()
                 self.transition(to: .idle)
                 self.shotModel?.status = L("无法启动录制选区，请检查屏幕录制权限")
-                self.shotModel?.alert(L("无法开始录屏"), error.localizedDescription)
+                self.showFreezeFailureAlert(error: error)
             }
+        }
+    }
+
+    private func showFreezeFailureAlert(error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("无法启动屏幕录制")
+        alert.informativeText = L("获取屏幕画面失败，请确认已在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 QingShot（授权后需重启应用）。\n\n详细信息：{0}", error.localizedDescription)
+        alert.addButton(withTitle: L("打开系统设置"))
+        alert.addButton(withTitle: L("好"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -147,6 +187,7 @@ import ScreenCaptureKit
                 self.lastSnapshot = nil
                 self.transition(to: .idle)
                 self.shotModel?.status = L("已取消录屏")
+                self.toastPanel.show(kind: .cancelled, text: L("已取消录屏选区"), autoDismissAfter: 1.6)
                 return
             }
             let target = self.makeTarget(from: selection, frame: frame, snapshot: snapshot)
@@ -204,8 +245,9 @@ import ScreenCaptureKit
             self.refreshSetupBar(target: updated)
         }
         setupOverlay.onStartRequested = { [weak self] in self?.beginCountdownOrRecord() }
-        setupOverlay.onCancelRequested = { [weak self] in self?.cancelPreparing() }
+        setupOverlay.onCancelRequested = { [weak self] in self?.cancelPreparing(showToast: true) }
 
+        NSApp.activate(ignoringOtherApps: true)
         setupOverlay.show(target: target, resolution: prefsStore.settings.resolution)
         refreshSetupBar(target: target)
     }
@@ -217,7 +259,7 @@ import ScreenCaptureKit
             onSelectScope: { [weak self] scope in self?.switchScope(to: scope) },
             onToggleMicrophone: { [weak self] wantOn in self?.toggleSetupMicrophone(wantOn) },
             onStart: { [weak self] in self?.beginCountdownOrRecord() },
-            onCancel: { [weak self] in self?.cancelPreparing() }
+            onCancel: { [weak self] in self?.cancelPreparing(showToast: true) }
         )
     }
 
@@ -302,7 +344,9 @@ import ScreenCaptureKit
         }
     }
 
-    func cancelPreparing() {
+    func cancelPreparing(showToast: Bool = false) {
+        let screen = activeTarget.flatMap { t in NSScreen.screens.first(where: { $0.frame.intersects(t.globalRect) }) }
+            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
         countdownTask?.cancel()
         countdownTask = nil
         removeCountdownMonitor()
@@ -311,11 +355,15 @@ import ScreenCaptureKit
         frozenSelectionSession = nil
         setupOverlay.close()
         setupBar.close()
+        toastPanel.dismiss()
         lastSnapshot = nil
         activeTarget = nil
         restoreWindowAndPins()
         transition(to: .idle)
         shotModel?.status = L("已取消录屏")
+        if showToast {
+            toastPanel.show(kind: .cancelled, text: L("已取消录屏选区"), on: screen, autoDismissAfter: 1.8)
+        }
     }
 
     // MARK: - Countdown & Start Capture
@@ -384,7 +432,7 @@ import ScreenCaptureKit
         removeCountdownMonitor()
         countdownKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 {
-                self?.cancelPreparing()
+                self?.cancelPreparing(showToast: true)
                 return nil
             }
             return event
@@ -444,6 +492,14 @@ import ScreenCaptureKit
 
             startRuntimeMonitors(for: target)
             shotModel?.status = L("正在录制屏幕 · 点击浮条或菜单栏可暂停/停止")
+            let targetScreen = NSScreen.screens.first(where: { $0.frame.intersects(target.globalRect) }) ?? NSScreen.main
+            let stopKey = ShortcutStore.shared.display(.record)
+            toastPanel.show(
+                kind: .recordingStarted,
+                text: L("开始录制 · {0} 停止", stopKey),
+                on: targetScreen,
+                autoDismissAfter: 1.8
+            )
         } catch {
             rec.forceTeardown()
             RecordingExporter.cleanupDirectory(tempDir)
@@ -460,12 +516,14 @@ import ScreenCaptureKit
 
     func togglePause() {
         guard let rec = recorder else { return }
+        let targetScreen = activeTarget.flatMap { t in NSScreen.screens.first(where: { $0.frame.intersects(t.globalRect) }) } ?? NSScreen.main
         if state == .recording {
             stopwatch.pause()
             refreshElapsed()
             transition(to: .paused)
             hudModel.state = .paused
             shotModel?.status = L("录屏已暂停 · 点击继续或停止保存")
+            toastPanel.show(kind: .paused, text: L("已暂停"), on: targetScreen, autoDismissAfter: 1.6)
             Task { @MainActor [weak self] in
                 do {
                     try await rec.pause()
@@ -482,6 +540,7 @@ import ScreenCaptureKit
                     self.transition(to: .recording)
                     self.hudModel.state = .recording
                     self.shotModel?.status = L("正在录制屏幕 · 点击浮条或菜单栏可暂停/停止")
+                    self.toastPanel.show(kind: .resumed, text: L("继续录制"), on: targetScreen, autoDismissAfter: 1.6)
                 } catch {
                     self.stop(reason: L("继续录屏失败，已尝试保存已录内容：{0}", error.localizedDescription))
                 }
@@ -518,6 +577,8 @@ import ScreenCaptureKit
         hudModel.state = .finishing
         hudPanel.resizeToFitIfNeeded()
         shotModel?.status = L("正在保存…")
+        let saveScreen = activeTarget.flatMap { t in NSScreen.screens.first(where: { $0.frame.intersects(t.globalRect) }) } ?? NSScreen.main
+        toastPanel.show(kind: .saving, text: L("正在保存…"), on: saveScreen, autoDismissAfter: nil)
 
         let rec = recorder
         let tempDir = tempSessionDir
@@ -548,6 +609,7 @@ import ScreenCaptureKit
 
                 self.borderWindow.close()
                 self.hudPanel.close()
+                self.toastPanel.dismiss()
                 self.transition(to: .idle)
                 self.shotModel?.status = L("录屏已保存：{0}", savedURL.lastPathComponent)
 
@@ -561,13 +623,17 @@ import ScreenCaptureKit
                     if settings.showResultPanel {
                         let screen = target.flatMap { t in NSScreen.screens.first(where: { $0.frame.intersects(t.globalRect) }) }
                         self.resultPanel.show(artifact: artifact, on: screen)
-                    } else if self.wasMainWindowVisibleBeforeRecording {
-                        self.restoreWindowAndPins()
+                    } else {
+                        self.toastPanel.show(kind: .saved, text: L("录屏已保存"), on: saveScreen, autoDismissAfter: 2.2)
+                        if self.wasMainWindowVisibleBeforeRecording {
+                            self.restoreWindowAndPins()
+                        }
                     }
                 }
             } catch {
                 self.borderWindow.close()
                 self.hudPanel.close()
+                self.toastPanel.dismiss()
                 self.restoreWindowAndPins()
                 self.transition(to: .idle)
                 self.shotModel?.status = L("保存录屏失败")

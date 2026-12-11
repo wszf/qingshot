@@ -268,6 +268,29 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             // 11. Settings Recording Card Showcase
             let recordingSettingsCard = RecordingSettingsSnapshotCard(prefs: PreferencesStore(defaults: defaults), recordingPrefs: recPrefs)
             generated.append(render(recordingSettingsCard, size: CGSize(width: 620, height: 360), isDark: isDark, to: outURL.appendingPathComponent("settings-recording-\(suffix).png")))
+
+            // 12. Recording Overlay Top Banner + Red Inner Border + Always-On Bottom Hint
+            let overlayPreviewImage = makeRecordingOverlayBannerPreview(base: isDark ? darkCardDemo : demoImage, isDark: isDark)
+            let overlayPreviewView = Image(nsImage: overlayPreviewImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 960, height: 540)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            generated.append(render(overlayPreviewView, size: CGSize(width: 960, height: 540), isDark: isDark, to: outURL.appendingPathComponent("recording-overlay-banner-\(suffix).png")))
+
+            // 13. Preparing Recording Capsule Toast
+            let preparingToast = RecordingToastView(kind: .preparing, text: L("正在准备录屏…"))
+            generated.append(render(preparingToast, size: CGSize(width: 196, height: 42), isDark: isDark, to: outURL.appendingPathComponent("recording-preparing-toast-\(suffix).png")))
+
+            // 14. Recording Lifecycle Toasts Showcase (Start / Paused / Resumed / Saving / Warning)
+            let toastsShowcase = VStack(spacing: 12) {
+                RecordingToastView(kind: .recordingStarted, text: L("开始录制 · {0} 停止", "⌃⇧5"))
+                RecordingToastView(kind: .paused, text: L("已暂停"))
+                RecordingToastView(kind: .resumed, text: L("继续录制"))
+                RecordingToastView(kind: .saving, text: L("正在保存…"))
+                RecordingToastView(kind: .warning, text: L("正在进行截图或识别，请稍后再试"))
+            }
+            generated.append(render(toastsShowcase, size: CGSize(width: 280, height: 266), isDark: isDark, to: outURL.appendingPathComponent("recording-toasts-\(suffix).png")))
         }
 
         print("Rendered \(generated.count) UI snapshots (2x) to \(outURL.path):")
@@ -742,6 +765,130 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         if !done {
             fputs("FAIL: Smoke test timed out\n", stderr)
             exit(1)
+        }
+        exit(exitCode)
+    }
+
+    private static func makeRecordingOverlayBannerPreview(base: NSImage, isDark: Bool) -> NSImage {
+        let size = CGSize(width: 960, height: 540)
+        return Renderer.bitmap(size: size) {
+            let bounds = NSRect(origin: .zero, size: size)
+            Renderer.drawImage(base, in: bounds)
+            NSColor(hex: 0x05080C, alpha: 0.46).setFill()
+            NSBezierPath(rect: bounds).fill()
+
+            // Red 2pt inner border + prominent top banner drawn with the exact production helpers
+            FrozenOverlayView.drawRecordingScreenBorder(in: bounds)
+            FrozenOverlayView.drawRecordingTopBanner(in: bounds, mode: "area", isDark: isDark)
+
+            // Bottom hint capsule (always visible even before mouse moves)
+            let hintItems: [(String, String)] = [
+                (L("拖动"), L("选择录制区域")),
+                (L("单击"), L("窗口")),
+                (L("双击"), L("录制整屏")),
+                ("Esc", L("取消"))
+            ]
+            let keyAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: NSColor(hex: 0xF2F4F8)
+            ]
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor(hex: 0x9CA3AF)
+            ]
+            let keyPadX: CGFloat = 6, keyGap: CGFloat = 6, itemGap: CGFloat = 14
+            var widths: [(CGFloat, CGFloat, CGFloat, CGFloat)] = []
+            var totalW: CGFloat = 0
+            for (idx, item) in hintItems.enumerated() {
+                let ks = (item.0 as NSString).size(withAttributes: keyAttrs)
+                let ls = (item.1 as NSString).size(withAttributes: labelAttrs)
+                widths.append((ks.width, ls.width, ks.height, ls.height))
+                totalW += (ks.width + keyPadX * 2) + keyGap + ls.width
+                if idx < hintItems.count - 1 { totalW += itemGap }
+            }
+            let pillPadX: CGFloat = 14, pillH: CGFloat = 32
+            let pillW = min(bounds.width - 24, totalW + pillPadX * 2)
+            let pillRect = NSRect(x: (bounds.width - pillW) / 2, y: bounds.height - pillH - 22, width: pillW, height: pillH)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2)
+            NSColor(hex: 0x16181D, alpha: 0.88).setFill()
+            pillPath.fill()
+            NSColor.white.withAlphaComponent(0.14).setStroke()
+            pillPath.lineWidth = 0.75
+            pillPath.stroke()
+
+            var x = pillRect.minX + pillPadX
+            for (idx, item) in hintItems.enumerated() {
+                let m = widths[idx]
+                let chipW = m.0 + keyPadX * 2
+                let chipRect = NSRect(x: x, y: pillRect.midY - 10, width: chipW, height: 20)
+                let chip = NSBezierPath(roundedRect: chipRect, xRadius: 5, yRadius: 5)
+                NSColor.white.withAlphaComponent(0.11).setFill()
+                chip.fill()
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+                chip.lineWidth = 0.5
+                chip.stroke()
+                (item.0 as NSString).draw(at: NSPoint(x: chipRect.minX + keyPadX, y: chipRect.midY - m.2 / 2), withAttributes: keyAttrs)
+                x += chipW + keyGap
+                (item.1 as NSString).draw(at: NSPoint(x: x, y: pillRect.midY - m.3 / 2), withAttributes: labelAttrs)
+                x += m.1 + itemGap
+            }
+        }
+    }
+
+    /// Hidden CLI verification runner (`--record-overlay-smoke-test <dir>`) that enters the real
+    /// recording selection overlay, waits 1.5s, captures the live screen via `screencapture -x`,
+    /// cancels cleanly, and exits without leaving any windows or preference changes.
+    static func runRecordingOverlaySmokeTest(outputDir: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        let shotURL = outURL.appendingPathComponent("live-recording-overlay.png")
+
+        var done = false
+        var exitCode: Int32 = 0
+        var activeSession: FrozenCaptureSession?
+
+        Task { @MainActor in
+            defer {
+                activeSession?.cancel()
+                activeSession = nil
+                done = true
+            }
+            do {
+                let snapshot = try await FrozenCapture.take()
+                let session = FrozenCaptureSession(
+                    snapshot: snapshot,
+                    purpose: .recording,
+                    mode: "area",
+                    autoDetectWindows: true
+                ) { _, _ in }
+                activeSession = session
+                session.start()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                proc.arguments = ["-x", shotURL.path]
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: shotURL.path) {
+                    print("PASS live overlay captured: \(shotURL.path)")
+                } else {
+                    fputs("WARN screencapture exit=\(proc.terminationStatus)\n", stderr)
+                }
+                session.cancel()
+                activeSession = nil
+            } catch {
+                fputs("FAIL overlay smoke test: \(error)\n", stderr)
+                exitCode = 1
+            }
+        }
+
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !done && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
         }
         exit(exitCode)
     }

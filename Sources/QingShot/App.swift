@@ -30,6 +30,11 @@ import Sparkle
             UISnapshots.runRecordingSmokeTest(outputDir: dir)
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--record-overlay-smoke-test") {
+            let dir = CommandLine.arguments.indices.contains(idx + 1) ? CommandLine.arguments[idx + 1] : NSTemporaryDirectory() + "qingshot-record-overlay-smoke"
+            UISnapshots.runRecordingOverlaySmokeTest(outputDir: dir)
+            return
+        }
         let delegate = AppDelegate(); app.delegate = delegate; app.setActivationPolicy(.regular); app.run()
         withExtendedLifetime(delegate) {}
     }

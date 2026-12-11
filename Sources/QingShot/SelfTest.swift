@@ -725,6 +725,31 @@ import Vision
             RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
         }
         check(mergeDone && mergeTestOK, "RecordingExporter merges two video segments preserving dimensions and summed duration")
+        // Recording UX: non-silent start policy & overlay banner rules
+        check(
+            RecordingStartPolicy.evaluate(state: .idle, modelBusy: false, hasScreenPermission: true) == .proceed
+            && RecordingStartPolicy.evaluate(state: .recording, modelBusy: false, hasScreenPermission: true) == .stopActiveRecording
+            && RecordingStartPolicy.evaluate(state: .paused, modelBusy: false, hasScreenPermission: true) == .stopActiveRecording
+            && RecordingStartPolicy.evaluate(state: .selecting, modelBusy: false, hasScreenPermission: true) == .cancelPreparing
+            && RecordingStartPolicy.evaluate(state: .setup, modelBusy: false, hasScreenPermission: true) == .cancelPreparing
+            && RecordingStartPolicy.evaluate(state: .countdown(2), modelBusy: false, hasScreenPermission: true) == .cancelPreparing
+            && RecordingStartPolicy.evaluate(state: .finishing, modelBusy: false, hasScreenPermission: true) == .blockedSaving
+            && RecordingStartPolicy.evaluate(state: .idle, modelBusy: true, hasScreenPermission: true) == .blockedModelBusy
+            && RecordingStartPolicy.evaluate(state: .idle, modelBusy: false, hasScreenPermission: false) == .blockedNoPermission
+            && RecordingStartPolicy.evaluate(state: .failed("err"), modelBusy: false, hasScreenPermission: true) == .recoverFromFailed,
+            "RecordingStartPolicy routes every guard branch to explicit observable feedback"
+        )
+        check(
+            RecordingOverlayBannerStyle.shouldShowTopBanner(purpose: .recording)
+            && !RecordingOverlayBannerStyle.shouldShowTopBanner(purpose: .screenshot)
+            && RecordingOverlayBannerStyle.shouldAlwaysShowBottomHint(purpose: .recording)
+            && !RecordingOverlayBannerStyle.shouldAlwaysShowBottomHint(purpose: .screenshot)
+            && RecordingOverlayBannerStyle.shouldDrawRecordingBorder(purpose: .recording)
+            && !RecordingOverlayBannerStyle.shouldDrawRecordingBorder(purpose: .screenshot)
+            && !RecordingOverlayBannerStyle.topBannerText(mode: "area").isEmpty
+            && !RecordingOverlayBannerStyle.topBannerText(mode: "window").isEmpty,
+            "RecordingOverlayBannerStyle enables top banner, red border, and always-on hints only for recording mode"
+        )
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

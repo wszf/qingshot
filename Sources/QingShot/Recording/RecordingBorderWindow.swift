@@ -164,7 +164,7 @@ struct RecordingCountdownView: View {
                 w.hasShadow = false
                 w.sharingType = .none
                 w.isReleasedWhenClosed = false
-                w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue)
+                w.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue)
                 w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
                 w.acceptsMouseMovedEvents = true
                 w.onCancel = { [weak self] in self?.onCancelRequested?() }
