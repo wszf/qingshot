@@ -206,14 +206,21 @@ enum FrozenCapture {
     }
 }
 
+enum CapturePurpose {
+    case screenshot
+    case recording
+}
+
 // Keeps the frozen frames on screen while the user picks a region or window.
 @MainActor final class FrozenCaptureSession {
     private let snapshot: FrozenCapture.Snapshot
     private let mode: String
+    private let purpose: CapturePurpose
     private let autoDetectWindows: Bool
     private let windowCapturer: (any WindowImageCapturing)?
     private let completion: ((NSImage?) -> Void)?
     private let regionCompletion: ((NSRect, NSImage?) -> Void)?
+    private let recordingSelectionCompletion: ((CaptureSelection?, FrozenFrame?) -> Void)?
     private let onInlineEnd: ((Bool) -> Void)?
     private let model: ShotModel?
     private var windows: [FrozenOverlayWindow] = []
@@ -231,10 +238,12 @@ enum FrozenCapture {
     init(snapshot: FrozenCapture.Snapshot, mode: String, autoDetectWindows: Bool = WindowDetection.isEnabled(), windowCapturer: (any WindowImageCapturing)? = nil, completion: @escaping (NSImage?) -> Void) {
         self.snapshot = snapshot
         self.mode = mode
+        self.purpose = .screenshot
         self.autoDetectWindows = autoDetectWindows
         self.windowCapturer = windowCapturer ?? SCWindowCapturer(scWindows: snapshot.scWindows)
         self.completion = completion
         self.regionCompletion = nil
+        self.recordingSelectionCompletion = nil
         self.onInlineEnd = nil
         self.model = nil
     }
@@ -242,10 +251,31 @@ enum FrozenCapture {
     init(snapshot: FrozenCapture.Snapshot, autoDetectWindows: Bool = WindowDetection.isEnabled(), onRegionSelected: @escaping (NSRect, NSImage?) -> Void) {
         self.snapshot = snapshot
         self.mode = "area"
+        self.purpose = .screenshot
         self.autoDetectWindows = autoDetectWindows
         self.windowCapturer = nil
         self.completion = nil
         self.regionCompletion = onRegionSelected
+        self.recordingSelectionCompletion = nil
+        self.onInlineEnd = nil
+        self.model = nil
+    }
+
+    init(
+        snapshot: FrozenCapture.Snapshot,
+        purpose: CapturePurpose,
+        mode: String = "area",
+        autoDetectWindows: Bool = WindowDetection.isEnabled(),
+        onRecordingSelection: @escaping (CaptureSelection?, FrozenFrame?) -> Void
+    ) {
+        self.snapshot = snapshot
+        self.mode = mode
+        self.purpose = purpose
+        self.autoDetectWindows = autoDetectWindows
+        self.windowCapturer = nil
+        self.completion = nil
+        self.regionCompletion = nil
+        self.recordingSelectionCompletion = onRecordingSelection
         self.onInlineEnd = nil
         self.model = nil
     }
@@ -253,10 +283,12 @@ enum FrozenCapture {
     init(snapshot: FrozenCapture.Snapshot, mode: String, model: ShotModel, autoDetectWindows: Bool = WindowDetection.isEnabled(), windowCapturer: (any WindowImageCapturing)? = nil, onInlineEnd: @escaping (Bool) -> Void) {
         self.snapshot = snapshot
         self.mode = mode
+        self.purpose = .screenshot
         self.autoDetectWindows = autoDetectWindows
         self.windowCapturer = windowCapturer ?? SCWindowCapturer(scWindows: snapshot.scWindows)
         self.completion = nil
         self.regionCompletion = nil
+        self.recordingSelectionCompletion = nil
         self.onInlineEnd = onInlineEnd
         self.model = model
     }
@@ -277,6 +309,7 @@ enum FrozenCapture {
                 windows: snapshot.windows,
                 mainDisplayHeight: snapshot.mainDisplayHeight,
                 mode: mode,
+                purpose: purpose,
                 inlineMode: isInline,
                 autoDetectWindows: autoDetectWindows
             )
@@ -297,7 +330,7 @@ enum FrozenCapture {
                 view.onInlineFinish = { [weak self] in self?.copyAndFinish() }
                 view.onInlineCancel = { [weak self] in self?.finishInline(kept: false) }
             } else {
-                view.onCapture = { [weak self] selection in self?.finishSelection(selection) }
+                view.onCapture = { [weak self] selection in self?.finishSelection(selection, frame: frame) }
             }
             window.onCancel = { [weak self] in self?.cancel() }
             window.contentView = view
@@ -484,8 +517,18 @@ enum FrozenCapture {
         if let monitor {NSEvent.removeMonitor(monitor);self.monitor = nil}
     }
 
-    private func finishSelection(_ selection: CaptureSelection) {
+    private func finishSelection(_ selection: CaptureSelection, frame: FrozenFrame? = nil) {
         guard !finished, !resolvingSelection else { return }
+        if let recordingSelectionCompletion {
+            finished = true
+            resolvingSelection = false
+            removeMonitor()
+            windows.forEach { $0.orderOut(nil) }
+            windows.removeAll()
+            overlayViews.removeAll()
+            recordingSelectionCompletion(selection, frame)
+            return
+        }
         resolvingSelection = true
         removeMonitor()
         // Hide overlays before taking an independent window capture so they can never enter the frame.
@@ -515,7 +558,9 @@ enum FrozenCapture {
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
         overlayViews.removeAll()
-        if let regionCompletion {
+        if let recordingSelectionCompletion {
+            recordingSelectionCompletion(nil, nil)
+        } else if let regionCompletion {
             if let rect { regionCompletion(rect, result) }
             else { regionCompletion(.zero, nil) }
         } else {
@@ -563,6 +608,7 @@ final class FrozenOverlayView: NSView {
     private let windows: [WindowCandidate]
     private let mainDisplayHeight: CGFloat
     private let mode: String
+    private let purpose: CapturePurpose
     private let inlineMode: Bool
     private let autoDetectWindows: Bool
     var onCapture: ((CaptureSelection) -> Void)?
@@ -600,6 +646,7 @@ final class FrozenOverlayView: NSView {
         windows: [WindowCandidate],
         mainDisplayHeight: CGFloat,
         mode: String,
+        purpose: CapturePurpose = .screenshot,
         inlineMode: Bool = false,
         autoDetectWindows: Bool = true
     ) {
@@ -607,6 +654,7 @@ final class FrozenOverlayView: NSView {
         self.windows = windows
         self.mainDisplayHeight = mainDisplayHeight
         self.mode = mode
+        self.purpose = purpose
         self.inlineMode = inlineMode
         self.autoDetectWindows = autoDetectWindows
         super.init(frame: NSRect(origin: .zero, size: frame.frame.size))
@@ -792,12 +840,20 @@ final class FrozenOverlayView: NSView {
             if let cursor = cursorPoint {
                 drawLoupe(at: cursor)
             }
-            drawBottomHint(items: [
-                (L("松开"), L("进入编辑")),
-                ("⇧", L("锁定正方形")),
-                ("C", L("复制色值")),
-                ("Esc", L("取消"))
-            ])
+            if purpose == .recording {
+                drawBottomHint(items: [
+                    (L("松开"), L("确认录制区域")),
+                    ("⇧", L("锁定正方形")),
+                    ("Esc", L("取消"))
+                ])
+            } else {
+                drawBottomHint(items: [
+                    (L("松开"), L("进入编辑")),
+                    ("⇧", L("锁定正方形")),
+                    ("C", L("复制色值")),
+                    ("Esc", L("取消"))
+                ])
+            }
             return
         }
         if autoDetectWindows, let hit = detectedHit, hit.viewRect.width >= 1, hit.viewRect.height >= 1 {
@@ -805,12 +861,21 @@ final class FrozenOverlayView: NSView {
             if let cursor = cursorPoint {
                 drawLoupe(at: cursor)
             }
-            drawBottomHint(items: [
-                (L("单击"), L("截取当前窗口")),
-                (L("拖动"), L("自由框选")),
-                ("C", L("复制色值")),
-                ("Esc", L("取消"))
-            ])
+            if purpose == .recording {
+                drawBottomHint(items: [
+                    (L("拖动"), L("选择录制区域")),
+                    (L("单击"), L("窗口")),
+                    (L("双击"), L("录制整屏")),
+                    ("Esc", L("取消"))
+                ])
+            } else {
+                drawBottomHint(items: [
+                    (L("单击"), L("截取当前窗口")),
+                    (L("拖动"), L("自由框选")),
+                    ("C", L("复制色值")),
+                    ("Esc", L("取消"))
+                ])
+            }
             return
         }
         SelectionChromeStyle.dimIdle.setFill()
@@ -818,11 +883,19 @@ final class FrozenOverlayView: NSView {
         if let cursor = cursorPoint {
             drawCrosshairs(at: cursor)
             drawLoupe(at: cursor)
-            drawBottomHint(items: [
-                (L("拖动"), L("自由框选")),
-                ("C", L("复制色值")),
-                ("Esc", L("取消"))
-            ])
+            if purpose == .recording {
+                drawBottomHint(items: [
+                    (L("拖动"), L("选择录制区域")),
+                    (L("双击"), L("录制整屏")),
+                    ("Esc", L("取消"))
+                ])
+            } else {
+                drawBottomHint(items: [
+                    (L("拖动"), L("自由框选")),
+                    ("C", L("复制色值")),
+                    ("Esc", L("取消"))
+                ])
+            }
         }
     }
 
@@ -841,7 +914,7 @@ final class FrozenOverlayView: NSView {
             let title = rawTitle.count > 36 ? String(rawTitle.prefix(35)) + "…" : rawTitle
             drawBadge(leading: title, trailing: dimText, near: r, above: true, showWindowIcon: true)
         } else {
-            drawBadge(leading: dimText, trailing: L("全屏"), near: r, above: true, accentLeading: true)
+            drawBadge(leading: dimText, trailing: purpose == .recording ? L("双击录制整屏") : L("全屏"), near: r, above: true, accentLeading: true)
         }
     }
 
@@ -1001,10 +1074,17 @@ final class FrozenOverlayView: NSView {
             }
         }
         if cursorPoint != nil {
-            drawBottomHint(items: [
-                (L("单击"), L("截取当前窗口")),
-                ("Esc", L("取消"))
-            ])
+            if purpose == .recording {
+                drawBottomHint(items: [
+                    (L("单击"), L("选择录制窗口")),
+                    ("Esc", L("取消"))
+                ])
+            } else {
+                drawBottomHint(items: [
+                    (L("单击"), L("截取当前窗口")),
+                    ("Esc", L("取消"))
+                ])
+            }
         }
     }
 
@@ -1490,6 +1570,16 @@ final class FrozenOverlayView: NSView {
         if wasClick {
             let hit = autoDetectWindows ? (detectedHit ?? hitTest(at: point)) : nil
             self.start = nil; self.current = nil; self.isDraggingArea = false; self.lockSquare = false
+            if purpose == .recording {
+                if let hit, hit.window != nil, hit.globalRect.width >= 1, hit.globalRect.height >= 1 {
+                    onCapture?(captureSelection(for: hit))
+                } else if event.clickCount >= 2 {
+                    onCapture?(CaptureSelection(rect: frozen.frame))
+                } else {
+                    needsDisplay = true
+                }
+                return
+            }
             if let hit, hit.globalRect.width >= 1, hit.globalRect.height >= 1 {
                 let selection = captureSelection(for: hit)
                 if inlineMode {submitInline(selection)} else {onCapture?(selection)}
@@ -1500,7 +1590,8 @@ final class FrozenOverlayView: NSView {
         }
         let rect = dragGlobalRect
         self.start = nil; self.current = nil; self.isDraggingArea = false; self.lockSquare = false
-        if let rect, rect.width >= Self.dragThreshold, rect.height >= Self.dragThreshold {
+        let minDrag = purpose == .recording ? max(12, Self.dragThreshold) : Self.dragThreshold
+        if let rect, rect.width >= minDrag, rect.height >= minDrag {
             let selection = CaptureSelection(rect: rect)
             if inlineMode {submitInline(selection)} else {onCapture?(selection)}
             return
