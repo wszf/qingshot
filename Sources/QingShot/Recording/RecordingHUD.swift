@@ -221,9 +221,9 @@ struct RecordingHUDView: View {
                     capsuleTint
                 }
             )
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
             .overlay(
-                Capsule()
+                RoundedRectangle(cornerRadius: 21, style: .continuous)
                     .strokeBorder(Theme.specularRing, lineWidth: 0.75)
             )
 

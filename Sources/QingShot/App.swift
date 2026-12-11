@@ -25,6 +25,11 @@ import Sparkle
             UISnapshots.renderAutoColorSamples(outputDir: dir)
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--record-smoke-test") {
+            let dir = CommandLine.arguments.indices.contains(idx + 1) ? CommandLine.arguments[idx + 1] : NSTemporaryDirectory() + "qingshot-record-smoke"
+            UISnapshots.runRecordingSmokeTest(outputDir: dir)
+            return
+        }
         let delegate = AppDelegate(); app.delegate = delegate; app.setActivationPolicy(.regular); app.run()
         withExtendedLifetime(delegate) {}
     }

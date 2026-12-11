@@ -273,9 +273,9 @@ struct RecordingSetupBarView: View {
                 capsuleOverlayTint
             }
         )
-        .clipShape(Capsule())
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Theme.specularRing, lineWidth: 0.75)
         )
         .environment(\.locale, Locale(identifier: Localization.languageCode()))

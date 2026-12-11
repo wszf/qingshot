@@ -92,6 +92,19 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         let defaults = UserDefaults(suiteName: defaultsSuite)!
         defer { defaults.removePersistentDomain(forName: defaultsSuite) }
         let shortcuts = ShortcutStore(defaults: defaults, system: SnapshotNoopHotkeys())
+        let recPrefs = RecordingPreferencesStore(defaults: defaults)
+        recPrefs.settings = RecordingSettings(
+            capturesSystemAudio: true,
+            capturesMicrophone: false,
+            showsCursor: true,
+            showMouseClicks: true,
+            frameRate: .fps30,
+            resolution: .native,
+            format: .mp4H264,
+            countdown: .three,
+            showResultPanel: true,
+            revealInFinderAfterSave: false
+        )
         let controller = PostCaptureController(model: model)
 
         let pinState = PinWindowState()
@@ -202,6 +215,59 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 onClose: {}
             )
             generated.append(render(pinView, size: CGSize(width: 460, height: 300), isDark: isDark, to: outURL.appendingPathComponent("pin-card-\(suffix).png")))
+
+            // 8. Recording Setup Bar (area selected)
+            let setupBarView = RecordingSetupBarView(
+                scope: .area,
+                pixelSizeText: "1600 × 1000",
+                prefs: recPrefs,
+                onSelectScope: { _ in },
+                onToggleMicrophone: { _ in },
+                onStart: {},
+                onCancel: {}
+            )
+            generated.append(render(setupBarView, size: CGSize(width: 604, height: 48), isDark: isDark, to: outURL.appendingPathComponent("recording-setup-bar-\(suffix).png")))
+
+            // 9. Recording HUD (active + paused showcase)
+            let activeHUDModel = RecordingHUDModel()
+            activeHUDModel.state = .recording
+            activeHUDModel.elapsedText = "00:14"
+            activeHUDModel.micEnabled = true
+            activeHUDModel.micMuted = false
+
+            let pausedHUDModel = RecordingHUDModel()
+            pausedHUDModel.state = .paused
+            pausedHUDModel.elapsedText = "01:08"
+            pausedHUDModel.micEnabled = true
+            pausedHUDModel.micMuted = true
+
+            let hudShowcase = VStack(spacing: 18) {
+                RecordingHUDView(hudModel: activeHUDModel, onTogglePause: {}, onToggleMicMute: {}, onStop: {})
+                RecordingHUDView(hudModel: pausedHUDModel, onTogglePause: {}, onToggleMicMute: {}, onStop: {})
+            }
+            generated.append(render(hudShowcase, size: CGSize(width: 300, height: 120), isDark: isDark, to: outURL.appendingPathComponent("recording-hud-\(suffix).png")))
+
+            // 10. Recording Result Panel
+            let sampleArtifact = RecordingArtifact(
+                url: tempDir.appendingPathComponent("QingShot-20261212-044500.mp4"),
+                duration: 14.2,
+                pixelWidth: 3024,
+                pixelHeight: 1964,
+                fileSizeBytes: 8_420_000,
+                thumbnail: isDark ? darkCardDemo : demoImage
+            )
+            let resultView = RecordingResultView(
+                artifact: sampleArtifact,
+                onRevealInFinder: {},
+                onCopyFile: {},
+                onTrashFile: {},
+                onClose: {}
+            )
+            generated.append(render(resultView, size: CGSize(width: 356, height: 324), isDark: isDark, to: outURL.appendingPathComponent("recording-result-\(suffix).png")))
+
+            // 11. Settings Recording Card Showcase
+            let recordingSettingsCard = RecordingSettingsSnapshotCard(prefs: PreferencesStore(defaults: defaults), recordingPrefs: recPrefs)
+            generated.append(render(recordingSettingsCard, size: CGSize(width: 620, height: 360), isDark: isDark, to: outURL.appendingPathComponent("settings-recording-\(suffix).png")))
         }
 
         print("Rendered \(generated.count) UI snapshots (2x) to \(outURL.path):")
@@ -556,5 +622,245 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             NSColor.white.setFill()
             NSBezierPath(ovalIn: CGRect(x: 54, y: 54, width: 20, height: 20)).fill()
         }
+    }
+
+    /// Hidden CLI verification runner (`--record-smoke-test <dir>`) that exercises the real ScreenCaptureKit
+    /// recording pipeline for:
+    /// 1) Main display native Retina full-screen (~3s)
+    /// 2) Fixed 800x500pt area (~3s)
+    /// 3) Pause/resume segment merge (2s -> pause 1s -> resume 2s -> stop)
+    static func runRecordingSmokeTest(outputDir: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        } catch {
+            fputs("Failed to create smoke-test output directory: \(error)\n", stderr)
+            exit(1)
+        }
+
+        var done = false
+        var exitCode: Int32 = 0
+
+        Task { @MainActor in
+            defer { done = true }
+            guard let screen = NSScreen.screens.first(where: { $0.displayID == CGMainDisplayID() }) ?? NSScreen.main ?? NSScreen.screens.first,
+                  let displayID = screen.displayID else {
+                fputs("FAIL: No active display found\n", stderr)
+                exitCode = 1
+                return
+            }
+            let scale = screen.backingScaleFactor
+            let baseSettings = RecordingSettings(
+                capturesSystemAudio: false,
+                capturesMicrophone: false,
+                showsCursor: true,
+                showMouseClicks: false,
+                frameRate: .fps30,
+                resolution: .native,
+                format: .mp4H264,
+                countdown: .off,
+                showResultPanel: false,
+                revealInFinderAfterSave: false
+            )
+
+            print("Display: id=\(displayID) frame=\(screen.frame) scale=\(scale)")
+
+            // Case 1: Main display native Retina (~3s)
+            do {
+                let tempDir = try RecordingExporter.makeTemporarySessionDirectory()
+                defer { RecordingExporter.cleanupDirectory(tempDir) }
+                let recorder = ScreenRecorder()
+                let target = RecordingTarget.display(displayID: displayID, displayFrame: screen.frame, scale: scale)
+                try await recorder.start(target: target, settings: baseSettings, tempDirectory: tempDir)
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                let segments = await recorder.stop()
+                let dst = outURL.appendingPathComponent("01-fullscreen-native.mp4")
+                let saved = try await RecordingExporter.finalizeSegments(segments, to: dst, fileType: recorder.resolvedFileType)
+                let art = await RecordingExporter.inspectArtifact(at: saved)
+                print("PASS fullscreen: \(art.url.lastPathComponent) \(art.pixelWidth)x\(art.pixelHeight) duration=\(String(format: "%.2fs", art.duration)) size=\(art.fileSizeBytes)B")
+            } catch {
+                fputs("FAIL fullscreen: \(error)\n", stderr)
+                exitCode = 1
+            }
+
+            // Case 2: Fixed area 800x500pt (~3s)
+            let areaW = min(800, screen.frame.width - 40)
+            let areaH = min(500, screen.frame.height - 40)
+            let areaRect = NSRect(
+                x: (screen.frame.midX - areaW / 2).rounded(),
+                y: (screen.frame.midY - areaH / 2).rounded(),
+                width: areaW.rounded(),
+                height: areaH.rounded()
+            )
+            do {
+                let tempDir = try RecordingExporter.makeTemporarySessionDirectory()
+                defer { RecordingExporter.cleanupDirectory(tempDir) }
+                let recorder = ScreenRecorder()
+                let target = RecordingTarget.area(displayID: displayID, globalRect: areaRect, displayFrame: screen.frame, scale: scale)
+                try await recorder.start(target: target, settings: baseSettings, tempDirectory: tempDir)
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                let segments = await recorder.stop()
+                let dst = outURL.appendingPathComponent("02-area-800x500-native.mp4")
+                let saved = try await RecordingExporter.finalizeSegments(segments, to: dst, fileType: recorder.resolvedFileType)
+                let art = await RecordingExporter.inspectArtifact(at: saved)
+                print("PASS area: \(art.url.lastPathComponent) \(art.pixelWidth)x\(art.pixelHeight) duration=\(String(format: "%.2fs", art.duration)) size=\(art.fileSizeBytes)B")
+            } catch {
+                fputs("FAIL area: \(error)\n", stderr)
+                exitCode = 1
+            }
+
+            // Case 3: Pause/Resume merge (2s -> pause 1s -> resume 2s -> stop)
+            do {
+                let tempDir = try RecordingExporter.makeTemporarySessionDirectory()
+                defer { RecordingExporter.cleanupDirectory(tempDir) }
+                let recorder = ScreenRecorder()
+                let target = RecordingTarget.area(displayID: displayID, globalRect: areaRect, displayFrame: screen.frame, scale: scale)
+                try await recorder.start(target: target, settings: baseSettings, tempDirectory: tempDir)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                try await recorder.pause()
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                try await recorder.resume()
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                let segments = await recorder.stop()
+                let dst = outURL.appendingPathComponent("03-pause-resume-merged.mp4")
+                let saved = try await RecordingExporter.finalizeSegments(segments, to: dst, fileType: recorder.resolvedFileType)
+                let art = await RecordingExporter.inspectArtifact(at: saved)
+                print("PASS pause-resume: \(art.url.lastPathComponent) segments=\(segments.count) \(art.pixelWidth)x\(art.pixelHeight) duration=\(String(format: "%.2fs", art.duration)) size=\(art.fileSizeBytes)B")
+            } catch {
+                fputs("FAIL pause-resume: \(error)\n", stderr)
+                exitCode = 1
+            }
+        }
+
+        let deadline = Date(timeIntervalSinceNow: 45)
+        while !done && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+        }
+        if !done {
+            fputs("FAIL: Smoke test timed out\n", stderr)
+            exit(1)
+        }
+        exit(exitCode)
+    }
+}
+
+private struct RecordingSettingsSnapshotCard: View {
+    @ObservedObject var prefs: PreferencesStore
+    @ObservedObject var recordingPrefs: RecordingPreferencesStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("屏幕录制"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.leading, 4)
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("录屏保存目录"))
+                            .font(Theme.Typography.bodyMedium)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(prefs.recordingDirectoryDisplay)
+                            .font(Theme.Typography.mono(10.5, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer()
+                    Text(L("选择目录…"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Theme.control)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                Rectangle().fill(Theme.borderHairline).frame(height: 0.5).padding(.leading, 16)
+
+                HStack(spacing: 20) {
+                    Toggle(L("默认系统声音"), isOn: $recordingPrefs.settings.capturesSystemAudio)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                    Spacer()
+                    Toggle(L("默认麦克风"), isOn: $recordingPrefs.settings.capturesMicrophone)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+
+                Rectangle().fill(Theme.borderHairline).frame(height: 0.5).padding(.leading, 16)
+
+                HStack(spacing: 20) {
+                    Toggle(L("显示光标"), isOn: $recordingPrefs.settings.showsCursor)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                    Spacer()
+                    Toggle(L("点击高亮"), isOn: $recordingPrefs.settings.showMouseClicks)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+
+                Rectangle().fill(Theme.borderHairline).frame(height: 0.5).padding(.leading, 16)
+
+                HStack(spacing: 16) {
+                    HStack(spacing: 8) {
+                        Text(L("帧率")).font(Theme.Typography.bodyMedium).foregroundStyle(Theme.textPrimary)
+                        Picker("", selection: $recordingPrefs.settings.frameRate) {
+                            ForEach(RecordingFrameRate.allCases) { fps in Text(fps.title).tag(fps) }
+                        }.labelsHidden().pickerStyle(.segmented).frame(width: 124)
+                    }
+                    Spacer()
+                    HStack(spacing: 8) {
+                        Text(L("清晰度")).font(Theme.Typography.bodyMedium).foregroundStyle(Theme.textPrimary)
+                        Picker("", selection: $recordingPrefs.settings.resolution) {
+                            ForEach(RecordingResolution.allCases) { res in Text(res.title).tag(res) }
+                        }.labelsHidden().pickerStyle(.menu).frame(width: 132)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+
+                Rectangle().fill(Theme.borderHairline).frame(height: 0.5).padding(.leading, 16)
+
+                HStack(spacing: 16) {
+                    HStack(spacing: 8) {
+                        Text(L("格式")).font(Theme.Typography.bodyMedium).foregroundStyle(Theme.textPrimary)
+                        Picker("", selection: $recordingPrefs.settings.format) {
+                            ForEach(RecordingFormat.allCases) { fmt in Text(fmt.title).tag(fmt) }
+                        }.labelsHidden().pickerStyle(.menu).frame(width: 138)
+                    }
+                    Spacer()
+                    HStack(spacing: 8) {
+                        Text(L("倒计时")).font(Theme.Typography.bodyMedium).foregroundStyle(Theme.textPrimary)
+                        Picker("", selection: $recordingPrefs.settings.countdown) {
+                            ForEach(RecordingCountdown.allCases) { cd in Text(cd.title).tag(cd) }
+                        }.labelsHidden().pickerStyle(.segmented).frame(width: 150)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+
+                Rectangle().fill(Theme.borderHairline).frame(height: 0.5).padding(.leading, 16)
+
+                HStack(spacing: 20) {
+                    Toggle(L("录完后显示结果浮窗"), isOn: $recordingPrefs.settings.showResultPanel)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                    Spacer()
+                    Toggle(L("录完后在 Finder 中显示"), isOn: $recordingPrefs.settings.revealInFinderAfterSave)
+                        .toggleStyle(.switch).controlSize(.small).font(Theme.Typography.bodyMedium)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+        }
+        .padding(20)
+        .background(Theme.window)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+        .tint(Theme.accent)
+        .environment(\.locale, Locale(identifier: Localization.languageCode()))
     }
 }
