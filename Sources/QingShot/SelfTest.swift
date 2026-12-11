@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Vision
 
 @MainActor enum SelfTest {
@@ -607,11 +608,189 @@ import Vision
         PreferencesStore.resetStoredPreferences(in: wmDefaults)
         let afterResetWM = WatermarkStore(defaults: wmDefaults, baseDirectory: wmBaseDir)
         check(afterResetWM.settings == .defaultValue && afterResetWM.hintSeen == false, "PreferencesStore.resetStoredPreferences clears watermark settings and hint flag")
+        // Screen Recording v1: Geometry, Naming, State Machine, Stopwatch, Preferences, and Segment Merge
+        let nativeRetina = RecordingGeometry.pixelDimensions(pointSize: CGSize(width: 1512, height: 982), scale: 2, resolution: .native)
+        check(nativeRetina.width == 3024 && nativeRetina.height == 1964, "RecordingGeometry computes native 2x Retina pixel dimensions")
+        let std1x = RecordingGeometry.pixelDimensions(pointSize: CGSize(width: 1512, height: 982), scale: 2, resolution: .standard1x)
+        check(std1x.width == 1512 && std1x.height == 982, "RecordingGeometry computes 1x standard pixel dimensions")
+        let oddDims = RecordingGeometry.pixelDimensions(pointSize: CGSize(width: 333.4, height: 101.2), scale: 1, resolution: .native)
+        check(oddDims.width == 332 && oddDims.height == 100 && oddDims.width % 2 == 0 && oddDims.height % 2 == 0, "RecordingGeometry rounds odd sizes down to even pixel dimensions")
+        let minDims = RecordingGeometry.pixelDimensions(pointSize: CGSize(width: 0.4, height: 1.0), scale: 1, resolution: .native)
+        check(minDims.width == 2 && minDims.height == 2, "RecordingGeometry enforces minimum 2x2 pixel dimensions")
+        // sourceRect multi-display + Y-flip conversion
+        let mainDisplay = NSRect(x: 0, y: 0, width: 1512, height: 982)
+        let mainSel = NSRect(x: 100, y: 200, width: 800, height: 500) // AppKit global: top at y=700, so CG top = 982 - 700 = 282
+        let mainSource = RecordingGeometry.sourceRectInDisplay(globalSelection: mainSel, displayFrame: mainDisplay)
+        check(mainSource == CGRect(x: 100, y: 282, width: 800, height: 500), "RecordingGeometry converts main display selection with Y-flip")
+        let extDisplay = NSRect(x: -1920, y: -1080, width: 1920, height: 1080)
+        let extSel = NSRect(x: -1720, y: -680, width: 600, height: 400) // maxY = -280, localY = 0 - (-280) = 280, localX = 200
+        let extSource = RecordingGeometry.sourceRectInDisplay(globalSelection: extSel, displayFrame: extDisplay)
+        check(extSource == CGRect(x: 200, y: 280, width: 600, height: 400), "RecordingGeometry converts negative-offset external display selection")
+        let exteriorBorder = RecordingGeometry.exteriorBorderFrame(for: mainSel, borderWidth: 2, gap: 1)
+        check(exteriorBorder.minX == 97 && exteriorBorder.minY == 197 && exteriorBorder.width == 806 && exteriorBorder.height == 506, "RecordingGeometry places border frame strictly outside capture rect")
+        // Filename collision suffix
+        let fakeDir = URL(fileURLWithPath: "/tmp/qingshot-naming-test", isDirectory: true)
+        var existingNames: Set<String> = []
+        let firstRecURL = RecordingFileNaming.uniqueURL(in: fakeDir, date: fixedDate, timeZone: fixedTZ, fileExtension: "mp4", fileExists: { existingNames.contains($0.lastPathComponent) })
+        check(firstRecURL.lastPathComponent == "QingShot-20261207-090500.mp4", "RecordingFileNaming formats timestamped base filename")
+        existingNames.insert(firstRecURL.lastPathComponent)
+        let secondRecURL = RecordingFileNaming.uniqueURL(in: fakeDir, date: fixedDate, timeZone: fixedTZ, fileExtension: "mp4", fileExists: { existingNames.contains($0.lastPathComponent) })
+        check(secondRecURL.lastPathComponent == "QingShot-20261207-090500-2.mp4", "RecordingFileNaming appends -2 on collision")
+        existingNames.insert(secondRecURL.lastPathComponent)
+        let thirdRecURL = RecordingFileNaming.uniqueURL(in: fakeDir, date: fixedDate, timeZone: fixedTZ, fileExtension: "mp4", fileExists: { existingNames.contains($0.lastPathComponent) })
+        check(thirdRecURL.lastPathComponent == "QingShot-20261207-090500-3.mp4", "RecordingFileNaming increments collision suffix to -3")
+        // State machine transitions
+        check(
+            RecordingState.idle.canTransition(to: .selecting)
+            && RecordingState.selecting.canTransition(to: .setup)
+            && RecordingState.setup.canTransition(to: .countdown(3))
+            && RecordingState.countdown(1).canTransition(to: .recording)
+            && RecordingState.recording.canTransition(to: .paused)
+            && RecordingState.paused.canTransition(to: .recording)
+            && RecordingState.paused.canTransition(to: .finishing)
+            && RecordingState.finishing.canTransition(to: .idle)
+            && !RecordingState.idle.canTransition(to: .paused)
+            && !RecordingState.selecting.canTransition(to: .finishing),
+            "RecordingState validates legal and illegal state transitions"
+        )
+        // Stopwatch with injected fake clock: record 3s -> pause 2s -> resume 1s -> 4s
+        var fakeTime: TimeInterval = 100.0
+        var stopwatch = RecordingStopwatch(clock: { fakeTime })
+        stopwatch.start()
+        fakeTime += 3.0
+        stopwatch.pause()
+        fakeTime += 2.0
+        check(abs(stopwatch.elapsed() - 3.0) < 0.001, "RecordingStopwatch excludes paused interval")
+        stopwatch.resume()
+        fakeTime += 1.0
+        let finalElapsed = stopwatch.stop()
+        check(abs(finalElapsed - 4.0) < 0.001 && RecordingStopwatch.format(finalElapsed) == "00:04" && RecordingStopwatch.format(3665) == "1:01:05", "RecordingStopwatch accumulates active duration accurately and formats time")
+        // RecordingPreferencesStore defaults, persistence, and reset
+        let recPrefSuite = "qingshot.rec-prefs.self-test"
+        let recPrefDefaults = UserDefaults(suiteName: recPrefSuite)!
+        recPrefDefaults.removePersistentDomain(forName: recPrefSuite)
+        defer { recPrefDefaults.removePersistentDomain(forName: recPrefSuite) }
+        let recPrefStore = RecordingPreferencesStore(defaults: recPrefDefaults)
+        check(
+            recPrefStore.settings.capturesSystemAudio == false
+            && recPrefStore.settings.capturesMicrophone == false
+            && recPrefStore.settings.showsCursor == true
+            && recPrefStore.settings.showMouseClicks == false
+            && recPrefStore.settings.frameRate == .fps30
+            && recPrefStore.settings.resolution == .native
+            && recPrefStore.settings.format == .mp4H264
+            && recPrefStore.settings.countdown == .three
+            && recPrefStore.settings.showResultPanel == true
+            && recPrefStore.settings.revealInFinderAfterSave == false,
+            "RecordingPreferencesStore has expected v1 defaults"
+        )
+        recPrefStore.settings.capturesSystemAudio = true
+        recPrefStore.settings.frameRate = .fps60
+        recPrefStore.settings.format = .movHEVC
+        recPrefStore.settings.countdown = .five
+        let reloadedRecPrefs = RecordingPreferencesStore(defaults: recPrefDefaults)
+        check(
+            reloadedRecPrefs.settings.capturesSystemAudio == true
+            && reloadedRecPrefs.settings.frameRate == .fps60
+            && reloadedRecPrefs.settings.format == .movHEVC
+            && reloadedRecPrefs.settings.countdown == .five,
+            "RecordingPreferencesStore persists custom recording settings"
+        )
+        PreferencesStore.resetStoredPreferences(in: recPrefDefaults)
+        check(RecordingPreferencesStore(defaults: recPrefDefaults).settings == .defaultValue, "PreferencesStore.resetStoredPreferences restores RecordingPreferencesStore defaults")
+        // Two-segment merge test using AVAssetWriter + RecordingExporter.mergeSegments
+        let segTestDir = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-segmerge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: segTestDir) }
+        try? FileManager.default.createDirectory(at: segTestDir, withIntermediateDirectories: true)
+        let seg1URL = segTestDir.appendingPathComponent("seg-1.mp4")
+        let seg2URL = segTestDir.appendingPathComponent("seg-2.mp4")
+        let mergedURL = segTestDir.appendingPathComponent("merged.mp4")
+        var mergeTestOK = false
+        var mergeDone = false
+        Task { @MainActor in
+            defer { mergeDone = true }
+            do {
+                try await SelfTest.writeSyntheticMP4(to: seg1URL, width: 160, height: 120, frames: 15, fps: 30, fillRGB: (40, 180, 150))
+                try await SelfTest.writeSyntheticMP4(to: seg2URL, width: 160, height: 120, frames: 15, fps: 30, fillRGB: (220, 90, 90))
+                try await RecordingExporter.mergeSegments([seg1URL, seg2URL], to: mergedURL, fileType: .mp4)
+                let artifact = await RecordingExporter.inspectArtifact(at: mergedURL)
+                mergeTestOK = (artifact.pixelWidth == 160 && artifact.pixelHeight == 120 && artifact.duration >= 0.8 && artifact.duration <= 1.3 && artifact.fileSizeBytes > 0 && artifact.thumbnail != nil)
+            } catch {
+                fputs("Segment merge test error: \(error)\n", stderr)
+                mergeTestOK = false
+            }
+        }
+        let mergeDeadline = Date(timeIntervalSinceNow: 15)
+        while !mergeDone && Date() < mergeDeadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        }
+        check(mergeDone && mergeTestOK, "RecordingExporter merges two video segments preserving dimensions and summed duration")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)
         try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         try? demo.png?.write(to:dir.appendingPathComponent("demo.png"));try? backdrop.png?.write(to:dir.appendingPathComponent("backdrop.png"));try? rendered.png?.write(to:dir.appendingPathComponent("redacted.png"))
         print("Artifacts: \(dir.path)");exit(failures == 0 ? 0 : 1)
+    }
+
+    private static func writeSyntheticMP4(
+        to url: URL,
+        width: Int,
+        height: Int,
+        frames: Int,
+        fps: Int32,
+        fillRGB: (UInt8, UInt8, UInt8)
+    ) async throws {
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+        )
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<frames {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let base = CVPixelBufferGetBaseAddress(pb) {
+                    let bpr = CVPixelBufferGetBytesPerRow(pb)
+                    let ptr = base.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<height {
+                        let row = ptr + y * bpr
+                        for x in 0..<width {
+                            let off = x * 4
+                            row[off] = fillRGB.2
+                            row[off + 1] = fillRGB.1
+                            row[off + 2] = fillRGB.0
+                            row[off + 3] = 255
+                        }
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
+            }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        if let err = writer.error {
+            throw err
+        }
     }
 }

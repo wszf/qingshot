@@ -443,38 +443,39 @@ struct OCRResultData {
         guard ensureScreenCaptureAccess() else { return }
         let saveDir = PreferencesStore.shared.recordingDirectoryURL
         do {
-            try FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
+            try RecordingExporter.validateSaveDirectory(saveDir)
         } catch {
             alert(L("无法开始录屏"), error.localizedDescription)
             return
         }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let filename = "QingShot-\(formatter.string(from: Date())).mp4"
-        let url = saveDir.appendingPathComponent(filename)
+        let settings = RecordingPreferencesStore.shared.settings
+        guard let tempDir = try? RecordingExporter.makeTemporarySessionDirectory() else {
+            alert(L("无法开始录屏"), L("录屏保存目录不可写：{0}", saveDir.path))
+            return
+        }
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let displayID = screen?.displayID ?? CGMainDisplayID()
+        let displayFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let target = RecordingTarget.display(displayID: displayID, displayFrame: displayFrame, scale: screen?.backingScaleFactor ?? 2)
 
         recordStarting = true
         recordingElapsedSeconds = 0
         status = L("正在准备录制主显示器…")
         let r = ScreenRecorder()
         recorder = r
-        r.finished = { [weak self] error in
+        r.onUnexpectedStop = { [weak self] error in
             guard let self else { return }
             self.stopRecordingTimer()
             self.recording = false
             self.recordStarting = false
             self.recorder = nil
-            if let error {
-                self.showWindow()
-                self.alert(L("录屏失败"), error.localizedDescription)
-            } else {
-                self.status = L("录屏已保存：{0}", "\(url.lastPathComponent)")
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            }
+            RecordingExporter.cleanupDirectory(tempDir)
+            self.showWindow()
+            self.alert(L("录屏失败"), error.localizedDescription)
         }
         Task {
             do {
-                try await r.start(url: url)
+                try await r.start(target: target, settings: settings, tempDirectory: tempDir)
                 recording = true
                 recordStarting = false
                 recordingElapsedSeconds = 0
@@ -485,22 +486,33 @@ struct OCRResultData {
                 stopRecordingTimer()
                 recordStarting = false
                 recorder = nil
+                RecordingExporter.cleanupDirectory(tempDir)
                 alert(L("无法开始录屏"), error.localizedDescription)
             }
         }
     }
 
     func stopRecording() {
-        guard recording else { return }
+        guard recording, let r = recorder else { return }
         stopRecordingTimer()
         recording = false
         recordStarting = true
         status = L("正在完成录屏文件…")
+        let saveDir = PreferencesStore.shared.recordingDirectoryURL
         Task {
-            do { try await recorder?.stop() }
-            catch {
-                recordStarting = false
-                alert(L("停止录屏失败"), error.localizedDescription)
+            let segments = await r.stop()
+            let tempDir = segments.first?.deletingLastPathComponent()
+            defer {
+                RecordingExporter.cleanupDirectory(tempDir)
+                self.recorder = nil
+                self.recordStarting = false
+            }
+            let finalURL = RecordingFileNaming.uniqueURL(in: saveDir, fileExtension: r.resolvedFileExtension)
+            do {
+                _ = try await RecordingExporter.finalizeSegments(segments, to: finalURL, fileType: r.resolvedFileType)
+                self.status = L("录屏已保存：{0}", finalURL.lastPathComponent)
+            } catch {
+                self.alert(L("停止录屏失败"), error.localizedDescription)
             }
         }
     }
@@ -542,25 +554,4 @@ struct OCRResultData {
         }
     }
     func alert(_ title:String,_ message:String) { let a = NSAlert(); a.messageText = title; a.informativeText = message; a.runModal() }
-}
-@MainActor final class ScreenRecorder: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
-    var stream: SCStream?
-    var finished: ((Error?) -> Void)?
-    var completed = false
-    func start(url:URL) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
-        guard let display = content.displays.first(where: {$0.displayID == CGMainDisplayID()}) ?? content.displays.first else {throw CocoaError(.featureUnsupported)}
-        let excluded = content.applications.filter {$0.processID == ProcessInfo.processInfo.processIdentifier}
-        let filter = SCContentFilter(display:display,excludingApplications:excluded,exceptingWindows:[])
-        let config = SCStreamConfiguration(); config.width = display.width/2*2; config.height = display.height/2*2; config.minimumFrameInterval = CMTime(value:1,timescale:30); config.showsCursor = true; config.capturesAudio = false
-        let outputConfig = SCRecordingOutputConfiguration(); outputConfig.outputURL = url; outputConfig.outputFileType = .mp4; outputConfig.videoCodecType = .h264
-        let output = SCRecordingOutput(configuration:outputConfig,delegate:self)
-        let s = SCStream(filter:filter,configuration:config,delegate:self); stream = s
-        try s.addRecordingOutput(output); try await s.startCapture()
-    }
-    func stop() async throws {try await stream?.stopCapture()}
-    func finish(_ error:Error?) {guard !completed else {return}; completed = true; finished?(error)}
-    nonisolated func recordingOutputDidFinishRecording(_ recordingOutput:SCRecordingOutput) {Task { @MainActor in self.finish(nil) }}
-    nonisolated func recordingOutput(_ recordingOutput:SCRecordingOutput,didFailWithError error:Error) {Task { @MainActor in self.finish(error) }}
-    nonisolated func stream(_ stream:SCStream,didStopWithError error:Error) {Task { @MainActor in self.finish(error) }}
 }

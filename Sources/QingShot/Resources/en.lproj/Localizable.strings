@@ -353,3 +353,17 @@
 "阴影" = "Shadow";
 "自动" = "Auto";
 "根据画面明暗自动选择深色或浅色文字" = "Automatically pick dark or light text from the area under the watermark";
+"原生 Retina" = "Native Retina";
+"标准 1x" = "Standard 1x";
+"3 秒" = "3s";
+"5 秒" = "5s";
+"区域" = "Area";
+"窗口" = "Window";
+"未生成有效的录制片段。" = "No valid recording segment was produced.";
+"录屏保存目录不可写：{0}" = "Recording save folder is not writable: {0}";
+"磁盘可用空间不足（剩余约 {0} MB），至少需要 1 GB 才能开始录制。" = "Low disk space (~{0} MB free). At least 1 GB is required to start recording.";
+"合并或保存录屏文件失败：{0}" = "Failed to merge or save recording: {0}";
+"未找到目标显示器，可能已断开连接。" = "Target display not found. It may have been disconnected.";
+"未找到目标窗口，可能已被关闭或最小化。" = "Target window not found. It may have been closed or minimized.";
+"录屏流未在运行。" = "Recording stream is not running.";
+"等待录屏片段写入完成超时。" = "Timed out waiting for recording segment to finish.";
