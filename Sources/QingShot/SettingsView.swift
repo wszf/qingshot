@@ -35,6 +35,7 @@ struct SettingsShellView: View {
     @ObservedObject var updates = UpdateManager.shared
     @ObservedObject var appearance = AppearanceStore.shared
     @ObservedObject var prefs = PreferencesStore.shared
+    @ObservedObject var recordingPrefs = RecordingPreferencesStore.shared
     @ObservedObject var watermarkStore: WatermarkStore
     @ObservedObject var nav: SettingsNavigation
 
@@ -577,9 +578,12 @@ struct SettingsShellView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10.5)
+                    }
+                }
 
-                        cardDivider
-
+                sectionLabel(L("屏幕录制"))
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L("录屏保存目录"))
@@ -608,6 +612,138 @@ struct SettingsShellView: View {
                                 Text(L("选择目录…"))
                             }
                             .buttonStyle(GhostButtonStyle(height: 26, horizontalPadding: 10, fontSize: 11.5))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        cardDivider
+
+                        // Audio & Pointer toggles
+                        HStack(spacing: 20) {
+                            Toggle(L("默认系统声音"), isOn: $recordingPrefs.settings.capturesSystemAudio)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typography.bodyMedium)
+                            Spacer()
+                            Toggle(L("默认麦克风"), isOn: Binding(
+                                get: { recordingPrefs.settings.capturesMicrophone },
+                                set: { wantOn in
+                                    if !wantOn {
+                                        recordingPrefs.settings.capturesMicrophone = false
+                                    } else {
+                                        Task { @MainActor in
+                                            let granted = await MicrophonePermission.requestIfNeeded()
+                                            recordingPrefs.settings.capturesMicrophone = granted
+                                        }
+                                    }
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(Theme.Typography.bodyMedium)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        cardDivider
+
+                        HStack(spacing: 20) {
+                            Toggle(L("显示光标"), isOn: $recordingPrefs.settings.showsCursor)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typography.bodyMedium)
+                            Spacer()
+                            Toggle(L("点击高亮"), isOn: $recordingPrefs.settings.showMouseClicks)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typography.bodyMedium)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        cardDivider
+
+                        // Frame rate & Resolution
+                        HStack(spacing: 16) {
+                            HStack(spacing: 8) {
+                                Text(L("帧率"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Picker("", selection: $recordingPrefs.settings.frameRate) {
+                                    ForEach(RecordingFrameRate.allCases) { fps in
+                                        Text(fps.title).tag(fps)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(width: 124)
+                            }
+                            Spacer()
+                            HStack(spacing: 8) {
+                                Text(L("清晰度"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Picker("", selection: $recordingPrefs.settings.resolution) {
+                                    ForEach(RecordingResolution.allCases) { res in
+                                        Text(res.title).tag(res)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(width: 132)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        cardDivider
+
+                        // Format & Countdown
+                        HStack(spacing: 16) {
+                            HStack(spacing: 8) {
+                                Text(L("格式"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Picker("", selection: $recordingPrefs.settings.format) {
+                                    ForEach(RecordingFormat.allCases) { fmt in
+                                        Text(fmt.title).tag(fmt)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(width: 138)
+                            }
+                            Spacer()
+                            HStack(spacing: 8) {
+                                Text(L("倒计时"))
+                                    .font(Theme.Typography.bodyMedium)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Picker("", selection: $recordingPrefs.settings.countdown) {
+                                    ForEach(RecordingCountdown.allCases) { cd in
+                                        Text(cd.title).tag(cd)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(width: 150)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        cardDivider
+
+                        // Post-recording behaviors
+                        HStack(spacing: 20) {
+                            Toggle(L("录完后显示结果浮窗"), isOn: $recordingPrefs.settings.showResultPanel)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typography.bodyMedium)
+                            Spacer()
+                            Toggle(L("录完后在 Finder 中显示"), isOn: $recordingPrefs.settings.revealInFinderAfterSave)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typography.bodyMedium)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -721,7 +857,7 @@ struct SettingsShellView: View {
         case .area: return L("冻结屏幕并支持自动识别窗口或自由框选")
         case .window: return L("悬停高亮任意窗口并独立无遮挡截取")
         case .full: return L("截取光标所在显示器并进入居中编辑器")
-        case .record: return L("录制主显示器为 MP4（无音频），再次按下停止")
+        case .record: return L("选择区域、窗口或整屏录制，录制中再次按下停止")
         }
     }
 

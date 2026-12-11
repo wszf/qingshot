@@ -30,6 +30,7 @@ final class MenuBarPopoverPanel: NSPanel {
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
         onClearRecent: @escaping () -> Void,
+        onTogglePauseRecord: @escaping () -> Void = {},
         onStopRecord: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
@@ -50,6 +51,7 @@ final class MenuBarPopoverPanel: NSPanel {
             onOpenRecent: onOpenRecent,
             onCopyRecent: onCopyRecent,
             onClearRecent: onClearRecent,
+            onTogglePauseRecord: onTogglePauseRecord,
             onStopRecord: onStopRecord,
             onCheckUpdates: onCheckUpdates,
             onOpenSettings: onOpenSettings,
@@ -68,6 +70,7 @@ final class MenuBarPopoverPanel: NSPanel {
         onOpenRecent: @escaping (RecentItem) -> Void,
         onCopyRecent: @escaping (RecentItem) -> Bool,
         onClearRecent: @escaping () -> Void,
+        onTogglePauseRecord: @escaping () -> Void = {},
         onStopRecord: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
@@ -103,6 +106,10 @@ final class MenuBarPopoverPanel: NSPanel {
             onClearRecent: { [weak self] in
                 self?.close()
                 onClearRecent()
+            },
+            onTogglePauseRecord: { [weak self] in
+                self?.close()
+                onTogglePauseRecord()
             },
             onStopRecord: { [weak self] in
                 self?.close()
@@ -220,6 +227,7 @@ struct MenuBarPopoverView: View {
     let onOpenRecent: (RecentItem) -> Void
     let onCopyRecent: (RecentItem) -> Bool
     let onClearRecent: () -> Void
+    var onTogglePauseRecord: () -> Void = {}
     let onStopRecord: () -> Void
     let onCheckUpdates: () -> Void
     let onOpenSettings: () -> Void
@@ -310,17 +318,33 @@ struct MenuBarPopoverView: View {
             // Action Rows (All Stage 1–4 features)
             VStack(spacing: 2) {
                 if model.recording {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(Theme.danger)
-                            .frame(width: 8, height: 8)
-                        Text(L("正在录屏"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Theme.danger)
+                    HStack(spacing: 6) {
+                        if model.recordingPaused {
+                            Image(systemName: "pause.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.warning)
+                        } else {
+                            Circle()
+                                .fill(Theme.danger)
+                                .frame(width: 8, height: 8)
+                        }
+                        Text(model.recordingPaused ? L("已暂停") : L("正在录屏"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(model.recordingPaused ? Theme.warning : Theme.danger)
                         Text(model.recordingDurationText)
                             .font(Theme.Typography.mono(11.5, weight: .semibold))
-                            .foregroundStyle(Theme.danger)
+                            .foregroundStyle(model.recordingPaused ? Theme.warning : Theme.danger)
                         Spacer()
+                        Button(action: onTogglePauseRecord) {
+                            Image(systemName: model.recordingPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .frame(width: 24, height: 22)
+                                .background(Theme.control)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(model.recordingPaused ? L("继续录制") : L("暂停录制"))
                         Button(action: onStopRecord) {
                             HStack(spacing: 4) {
                                 Image(systemName: "stop.fill").font(.system(size: 9))
@@ -337,11 +361,11 @@ struct MenuBarPopoverView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(Theme.dangerTint)
+                    .background(model.recordingPaused ? Theme.control : Theme.dangerTint)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                            .strokeBorder(Theme.danger.opacity(0.35), lineWidth: 0.5)
+                            .strokeBorder((model.recordingPaused ? Theme.warning : Theme.danger).opacity(0.35), lineWidth: 0.5)
                     )
                     .padding(.horizontal, 2)
                     .padding(.bottom, 2)
@@ -357,7 +381,7 @@ struct MenuBarPopoverView: View {
                 if !model.recording {
                     PopoverActionRow(
                         icon: "record.circle",
-                        title: L("录制主屏（无音频）"),
+                        title: L("屏幕录制"),
                         trailing: shortcuts.display(.record),
                         isDisabled: model.busy || model.recordStarting
                     ) {

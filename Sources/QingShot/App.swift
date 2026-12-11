@@ -55,6 +55,7 @@ import Sparkle
     var shortcutObserver:AnyCancellable?
     var handler:EventHandlerRef?
     var recordObserver:AnyCancellable?
+    var recordPauseObserver:AnyCancellable?
     var recordTimerObserver:AnyCancellable?
     var languageObserver:AnyCancellable?
     func applicationDidFinishLaunching(_ notification:Notification) {
@@ -68,17 +69,20 @@ import Sparkle
             guard let self else {return}
             self.setupMenu();self.setupStatus();self.settingsController.refreshLanguage();self.shortcuts.refreshLanguage()
             self.model.window?.title = L("轻截图 QingShot")
-            if !self.model.busy && !self.model.recordStarting {self.model.status = self.model.recording ? L("正在录制主显示器（无音频）· 菜单栏可停止") : L("准备好，捕捉一个好想法。")}
+            if !self.model.busy && !self.model.recordStarting {
+                self.model.status = self.model.recording
+                    ? (self.model.recordingPaused ? L("录屏已暂停 · 点击继续或停止保存") : L("正在录制屏幕 · 点击浮条或菜单栏可暂停/停止"))
+                    : L("准备好，捕捉一个好想法。")
+            }
         }
         if CommandLine.arguments.contains("--demo") {model.demo()}
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {false}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool {statusPopover.close();model.showWindow();return true}
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        if model.recording || model.recordStarting {model.alert(L("请先停止录屏"),L("录屏文件完成保存后再退出轻截图。"));return .terminateCancel}
         model.captureSession?.cancel()
         model.scrollStitchSession?.cancel()
-        return .terminateNow
+        return model.recordingController.handleApplicationTermination()
     }
     func item(_ title:String,_ action:Selector,_ key:String = "") -> NSMenuItem {let i = NSMenuItem(title:title,action:action,keyEquivalent:key);i.target = self;return i}
     func setupMenu() {
@@ -109,7 +113,10 @@ import Sparkle
         recordObserver = model.$recording.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.refreshStatusBarRecordingState()
         }
-        recordTimerObserver = model.$recordingElapsedSeconds.receive(on: RunLoop.main).sink { [weak self] _ in
+        recordPauseObserver = model.$recordingPaused.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.refreshStatusBarRecordingState()
+        }
+        recordTimerObserver = model.$recordingDurationText.receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self, self.model.recording else { return }
             self.refreshStatusBarRecordingState()
         }
@@ -120,12 +127,15 @@ import Sparkle
         guard let button = statusItem?.button else { return }
         if model.recording {
             statusItem.length = NSStatusItem.variableLength
-            button.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: L("正在录屏，点击菜单停止"))
+            let isPaused = model.recordingPaused
+            let symbol = isPaused ? "pause.circle.fill" : "record.circle.fill"
+            let tint: NSColor = isPaused ? .systemOrange : .systemRed
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: L("正在录屏，点击菜单停止"))
             button.imagePosition = .imageLeading
-            button.contentTintColor = .systemRed
+            button.contentTintColor = tint
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: NSColor.systemRed
+                .foregroundColor: tint
             ]
             button.attributedTitle = NSAttributedString(string: " " + model.recordingDurationText, attributes: attrs)
         } else {
@@ -158,6 +168,7 @@ import Sparkle
             onOpenRecent: { [weak self] item in self?.model.openRecent(item) },
             onCopyRecent: { [weak self] item in self?.model.copyRecent(item) ?? false },
             onClearRecent: { [weak self] in self?.model.clearRecent(confirm: true) },
+            onTogglePauseRecord: { [weak self] in self?.togglePauseRecord() },
             onStopRecord: { [weak self] in self?.stopRecord() },
             onCheckUpdates: { [weak self] in self?.checkForUpdates() },
             onOpenSettings: { [weak self] in self?.settings() },
@@ -168,7 +179,11 @@ import Sparkle
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         if model.recording {
+            menu.addItem(item(model.recordingPaused ? L("继续录制") : L("暂停录制"), #selector(togglePauseRecord)))
             menu.addItem(item(L("停止录屏"), #selector(stopRecord)))
+            menu.addItem(.separator())
+        } else {
+            menu.addItem(item(L("屏幕录制") + "   " + shortcuts.display(.record), #selector(record)))
             menu.addItem(.separator())
         }
         menu.addItem(item(L("区域截图") + "   " + shortcuts.display(.area), #selector(area)))
@@ -222,6 +237,7 @@ import Sparkle
     @objc func pin() {statusPopover.close();model.pin()}
     @objc func demo() {statusPopover.close();model.demo()}
     @objc func record() {statusPopover.close();model.startRecording()}
+    @objc func togglePauseRecord() {statusPopover.close();model.togglePauseRecording()}
     @objc func stopRecord() {statusPopover.close();model.stopRecording()}
     @objc func closeWindow() {NSApp.keyWindow?.performClose(nil)}
 }

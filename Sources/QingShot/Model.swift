@@ -32,8 +32,10 @@ struct OCRResultData {
     @Published var status = L("准备好，捕捉一个好想法。")
     @Published var busy = false
     @Published var recording = false
+    @Published var recordingPaused = false
     @Published var recordStarting = false
     @Published var recordingElapsedSeconds = 0
+    @Published var recordingDurationText = "00:00"
     @Published var showOCR = false
     @Published var ocrText = ""
     @Published var ocrResult: OCRResultData?
@@ -53,18 +55,13 @@ struct OCRResultData {
     var captureSession: FrozenCaptureSession?
     var scrollStitchSession: ScrollStitchSession?
     var inlineBackup: InlineBackup?
-    var recorder: ScreenRecorder?
-    private var recordingTimer: Timer?
+    let recordingController: RecordingSessionController
     let recentStore: RecentCaptureStore
     let watermarkStore: WatermarkStore
     private var recentSink: AnyCancellable?
     private var watermarkSink: AnyCancellable?
-
-    var recordingDurationText: String {
-        let mins = recordingElapsedSeconds / 60
-        let secs = recordingElapsedSeconds % 60
-        return String(format: "%02d:%02d", mins, secs)
-    }
+    private var recordingStateSink: AnyCancellable?
+    private var recordingElapsedSink: AnyCancellable?
 
     var isWatermarkEffectivelyActive: Bool {
         watermarkEnabledForSession && !watermarkStore.isEffectivelyEmpty
@@ -79,13 +76,26 @@ struct OCRResultData {
         let wmStore = watermarkStore ?? WatermarkStore.shared
         self.recentStore = store
         self.watermarkStore = wmStore
+        self.recordingController = RecordingSessionController()
         self.watermarkEnabledForSession = wmStore.settings.autoApply
         self.history = store.items
+        self.recordingController.shotModel = self
         self.recentSink = store.$items.receive(on: RunLoop.main).sink { [weak self] items in
             self?.history = items
         }
         self.watermarkSink = wmStore.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.revision += 1
+        }
+        self.recordingStateSink = recordingController.$state.receive(on: RunLoop.main).sink { [weak self] state in
+            guard let self else { return }
+            self.recording = state.isRecordingOrPaused
+            self.recordingPaused = (state == .paused)
+            self.recordStarting = state.isPreparingOverlay || state == .finishing
+        }
+        self.recordingElapsedSink = recordingController.$elapsedText.receive(on: RunLoop.main).sink { [weak self] text in
+            guard let self else { return }
+            self.recordingDurationText = text
+            self.recordingElapsedSeconds = Int(self.recordingController.elapsedSeconds)
         }
     }
     func loadHistory() {
@@ -161,7 +171,11 @@ struct OCRResultData {
     func paste() { guard let img = NSImage(pasteboard:NSPasteboard.general) else {status = L("剪贴板中没有图片");return}; load(img,name:L("剪贴板图片")) }
     func showWindow() { NSApp.unhide(nil); NSApp.activate(ignoringOtherApps:true); window?.makeKeyAndOrderFront(nil) }
     func capture(_ mode:String) {
-        guard !busy, !recording, !recordStarting else {return}
+        if recordingController.isBusy {
+            recordingController.notifyScreenshotBlocked()
+            return
+        }
+        guard !busy else {return}
         guard ensureScreenCaptureAccess() else {return}
         busy = true; postCapture.close(); let wasVisible = window?.isVisible ?? false
         let mouse = NSEvent.mouseLocation
@@ -368,7 +382,11 @@ struct OCRResultData {
         status = L("已复制识别文字")
     }
     func startScrollStitch() {
-        guard !busy, !recording, !recordStarting, scrollStitchSession == nil else { return }
+        if recordingController.isBusy {
+            recordingController.notifyScreenshotBlocked()
+            return
+        }
+        guard !busy, scrollStitchSession == nil else { return }
         guard ensureScreenCaptureAccess() else { return }
         busy = true
         postCapture.close()
@@ -439,98 +457,17 @@ struct OCRResultData {
     }
     func deleteHistory(_ item: RecentItem) { recentStore.delete(item) }
     func startRecording() {
-        guard !recording, !busy, !recordStarting else { return }
-        guard ensureScreenCaptureAccess() else { return }
-        let saveDir = PreferencesStore.shared.recordingDirectoryURL
-        do {
-            try RecordingExporter.validateSaveDirectory(saveDir)
-        } catch {
-            alert(L("无法开始录屏"), error.localizedDescription)
-            return
-        }
-        let settings = RecordingPreferencesStore.shared.settings
-        guard let tempDir = try? RecordingExporter.makeTemporarySessionDirectory() else {
-            alert(L("无法开始录屏"), L("录屏保存目录不可写：{0}", saveDir.path))
-            return
-        }
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let displayID = screen?.displayID ?? CGMainDisplayID()
-        let displayFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let target = RecordingTarget.display(displayID: displayID, displayFrame: displayFrame, scale: screen?.backingScaleFactor ?? 2)
-
-        recordStarting = true
-        recordingElapsedSeconds = 0
-        status = L("正在准备录制主显示器…")
-        let r = ScreenRecorder()
-        recorder = r
-        r.onUnexpectedStop = { [weak self] error in
-            guard let self else { return }
-            self.stopRecordingTimer()
-            self.recording = false
-            self.recordStarting = false
-            self.recorder = nil
-            RecordingExporter.cleanupDirectory(tempDir)
-            self.showWindow()
-            self.alert(L("录屏失败"), error.localizedDescription)
-        }
-        Task {
-            do {
-                try await r.start(target: target, settings: settings, tempDirectory: tempDir)
-                recording = true
-                recordStarting = false
-                recordingElapsedSeconds = 0
-                startRecordingTimer()
-                status = L("正在录制主显示器（无音频）· 菜单栏可停止")
-                window?.orderOut(nil)
-            } catch {
-                stopRecordingTimer()
-                recordStarting = false
-                recorder = nil
-                RecordingExporter.cleanupDirectory(tempDir)
-                alert(L("无法开始录屏"), error.localizedDescription)
-            }
-        }
+        recordingController.startFlow(initialMode: "area")
     }
 
     func stopRecording() {
-        guard recording, let r = recorder else { return }
-        stopRecordingTimer()
-        recording = false
-        recordStarting = true
-        status = L("正在完成录屏文件…")
-        let saveDir = PreferencesStore.shared.recordingDirectoryURL
-        Task {
-            let segments = await r.stop()
-            let tempDir = segments.first?.deletingLastPathComponent()
-            defer {
-                RecordingExporter.cleanupDirectory(tempDir)
-                self.recorder = nil
-                self.recordStarting = false
-            }
-            let finalURL = RecordingFileNaming.uniqueURL(in: saveDir, fileExtension: r.resolvedFileExtension)
-            do {
-                _ = try await RecordingExporter.finalizeSegments(segments, to: finalURL, fileType: r.resolvedFileType)
-                self.status = L("录屏已保存：{0}", finalURL.lastPathComponent)
-            } catch {
-                self.alert(L("停止录屏失败"), error.localizedDescription)
-            }
-        }
+        recordingController.stop()
     }
 
-    private func startRecordingTimer() {
-        stopRecordingTimer()
-        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.recording else { return }
-                self.recordingElapsedSeconds += 1
-            }
-        }
+    func togglePauseRecording() {
+        recordingController.togglePause()
     }
 
-    private func stopRecordingTimer() {
-        recordingTimer?.invalidate()
-        recordingTimer = nil
-    }
     func ensureScreenCaptureAccess() -> Bool {
         if CGPreflightScreenCaptureAccess() {return true}
         // Request once per process; the request itself can grant access immediately.

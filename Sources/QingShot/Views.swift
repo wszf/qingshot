@@ -140,13 +140,21 @@ struct ContentView: View {
                     Button(L("从图片拼接…")) { model.stitch() }
                 }
                 SidebarActionButton(
-                    title: model.recording ? L("停止录屏") : L("录制主屏"),
-                    icon: model.recording ? "record.circle.fill" : "record.circle",
+                    title: model.recording ? L("停止录屏") : L("屏幕录制"),
+                    icon: model.recording ? (model.recordingPaused ? "pause.circle.fill" : "record.circle.fill") : "record.circle",
                     key: model.recording ? model.recordingDurationText : shortcuts.display(.record),
-                    iconColor: model.recording ? Theme.danger : Theme.accent,
+                    iconColor: model.recording ? (model.recordingPaused ? Theme.warning : Theme.danger) : Theme.accent,
                     disabled: model.busy || model.recordStarting
                 ) {
                     model.recording ? model.stopRecording() : model.startRecording()
+                }
+                .contextMenu {
+                    if model.recording {
+                        Button(model.recordingPaused ? L("继续录制") : L("暂停录制")) {
+                            model.togglePauseRecording()
+                        }
+                        Button(L("停止录屏")) { model.stopRecording() }
+                    }
                 }
             }
             .padding(.horizontal, 10)

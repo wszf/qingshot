@@ -45,6 +45,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>QingShot captures your screen only when you start a screenshot or recording.</string>
+<key>NSMicrophoneUsageDescription</key><string>QingShot records your microphone only when you enable it for screen recording.</string>
 </dict></plist>
 PLIST
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"

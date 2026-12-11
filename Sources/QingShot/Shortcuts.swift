@@ -10,7 +10,7 @@ enum CaptureAction: String, CaseIterable, Identifiable {
         case .area: return L("区域截图")
         case .window: return L("窗口截图")
         case .full: return L("全屏截图")
-        case .record: return L("录制主屏")
+        case .record: return L("屏幕录制")
         }
     }
     var icon: String {

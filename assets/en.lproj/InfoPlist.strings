@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "QingShot";
 "NSScreenCaptureUsageDescription" = "QingShot captures your screen only when you start a screenshot or recording.";
+"NSMicrophoneUsageDescription" = "QingShot records your microphone only when you enable it for screen recording.";
