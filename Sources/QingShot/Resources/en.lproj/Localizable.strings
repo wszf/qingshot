@@ -450,3 +450,13 @@
 "本次输出压缩与预估大小（不改默认设置）" = "Per-capture output compression and estimated size (does not change defaults)";
 "恢复默认 ({0}%)" = "Reset ({0}%)";
 "100% = 无损 PNG · 仅本次截图生效，不改默认设置" = "100% = Lossless PNG · Applies to this capture only";
+"输出" = "Output";
+"压缩" = "Compression";
+"关闭后以无损 PNG 输出" = "When off, exports lossless optimized PNG";
+"含透明区域的窗口截图会自动保存为 PNG，保留透明圆角。" = "Window captures with transparent corners automatically save as PNG to preserve alpha.";
+"默认质量" = "Default Quality";
+"100% = 无损 PNG；也可在截图编辑窗口单次微调" = "100% = Lossless PNG; can also be adjusted per capture in the editor";
+"按 1x 导出" = "Export at 1x";
+"Retina 截图宽高缩小一半，体积更小" = "Halves Retina width and height for smaller files";
+"剪贴板保持 PNG" = "Keep PNG on Clipboard";
+"只写入无损 PNG，兼容个别不识别 JPEG 的应用" = "Writes lossless PNG only, for apps that do not read JPEG from the clipboard";

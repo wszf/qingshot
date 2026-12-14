@@ -90,7 +90,7 @@ struct ExportCompressionCapsule: View {
             .fixedSize()
 
             if !presentation.isSliderDisabled {
-                Slider(value: qualityBinding, in: 10...100, step: 5)
+                Slider(value: qualityBinding, in: 10...100)
                     .controlSize(.mini)
                     .tint(Theme.accent)
                     .frame(width: 68)
@@ -200,7 +200,7 @@ struct ExportCompressionPopover: View {
                 .buttonStyle(.plain)
                 .disabled(presentation.isSliderDisabled || effectiveSettings.clampedQuality <= ExportSettings.minQuality)
 
-                Slider(value: qualityBinding, in: 10...100, step: 1)
+                Slider(value: qualityBinding, in: 10...100)
                     .controlSize(.small)
                     .tint(Theme.accent)
                     .disabled(presentation.isSliderDisabled)

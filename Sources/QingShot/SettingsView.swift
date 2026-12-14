@@ -36,6 +36,7 @@ struct SettingsShellView: View {
     @ObservedObject var appearance = AppearanceStore.shared
     @ObservedObject var prefs = PreferencesStore.shared
     @ObservedObject var recordingPrefs = RecordingPreferencesStore.shared
+    @ObservedObject var exportPrefs = ExportPreferencesStore.shared
     @ObservedObject var watermarkStore: WatermarkStore
     @ObservedObject var nav: SettingsNavigation
 
@@ -580,6 +581,9 @@ struct SettingsShellView: View {
                         .padding(.vertical, 10.5)
                     }
                 }
+
+                sectionLabel(L("输出"))
+                OutputSettingsCardView(exportPrefs: exportPrefs)
 
                 sectionLabel(L("屏幕录制"))
                 SettingsCard {
@@ -1294,5 +1298,162 @@ private struct PostCaptureModeCard: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct OutputSettingsCardView: View {
+    @ObservedObject var languageStore = LanguageStore.shared
+    @ObservedObject var exportPrefs: ExportPreferencesStore
+
+    private var qualityDisabled: Bool {
+        !exportPrefs.settings.compressionEnabled || exportPrefs.settings.format == .png
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Compression master switch
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("压缩"))
+                        .font(Theme.Typography.bodyMedium)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(L("关闭后以无损 PNG 输出"))
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Toggle("", isOn: $exportPrefs.settings.compressionEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            rowDivider
+
+            // Format picker
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("格式"))
+                        .font(Theme.Typography.bodyMedium)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(L("含透明区域的窗口截图会自动保存为 PNG，保留透明圆角。"))
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Picker("", selection: $exportPrefs.settings.format) {
+                    ForEach(ExportImageFormat.allCases) { fmt in
+                        Text(fmt.title).tag(fmt)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 174)
+                .disabled(!exportPrefs.settings.compressionEnabled)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .opacity(exportPrefs.settings.compressionEnabled ? 1.0 : 0.52)
+
+            rowDivider
+
+            // Default quality percentage slider (10-100%, 100% = lossless PNG)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("默认质量"))
+                            .font(Theme.Typography.bodyMedium)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(L("100% = 无损 PNG；也可在截图编辑窗口单次微调"))
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer()
+                    if exportPrefs.settings.clampedQuality >= 100 && exportPrefs.settings.compressionEnabled && exportPrefs.settings.format != .png {
+                        Text(L("PNG（无损）"))
+                            .font(Theme.Typography.mono(10.5, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.accentTint)
+                            .clipShape(Capsule())
+                    }
+                    Text(verbatim: "\(exportPrefs.settings.clampedQuality)%")
+                        .font(Theme.Typography.mono(12, weight: .semibold))
+                        .foregroundStyle(qualityDisabled ? Theme.textTertiary : Theme.accent)
+                        .frame(width: 40, alignment: .trailing)
+                }
+
+                Slider(
+                    value: Binding(
+                        get: { Double(exportPrefs.settings.clampedQuality) },
+                        set: { exportPrefs.settings.quality = ExportSettings.clampQuality(Int($0.rounded())) }
+                    ),
+                    in: 10...100
+                )
+                .controlSize(.small)
+                .tint(Theme.accent)
+                .disabled(qualityDisabled)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .opacity(qualityDisabled ? 0.52 : 1.0)
+
+            rowDivider
+
+            // Downscale to 1x (independent of compression toggle)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("按 1x 导出"))
+                        .font(Theme.Typography.bodyMedium)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(L("Retina 截图宽高缩小一半，体积更小"))
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Toggle("", isOn: $exportPrefs.settings.downscaleTo1x)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            rowDivider
+
+            // Clipboard keeps PNG
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("剪贴板保持 PNG"))
+                        .font(Theme.Typography.bodyMedium)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(L("只写入无损 PNG，兼容个别不识别 JPEG 的应用"))
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Toggle("", isOn: $exportPrefs.settings.clipboardKeepsPNG)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .strokeBorder(Theme.borderHairline, lineWidth: 0.5)
+        )
+        .tint(Theme.accent)
+        .environment(\.locale, Locale(identifier: Localization.languageCode()))
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Theme.borderHairline)
+            .frame(height: 0.5)
+            .padding(.leading, 16)
     }
 }

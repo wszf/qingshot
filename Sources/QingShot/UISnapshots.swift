@@ -53,7 +53,16 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         _ = recentStore.add(image: darkCardDemo, name: "Xcode 调试堆栈.png")
         _ = recentStore.add(image: demoImage, name: "产品迭代概览.png")
 
-        let model = ShotModel(recentStore: recentStore, watermarkStore: wmStore)
+        let expStore = ExportPreferencesStore(defaults: wmDefaults)
+        expStore.settings = ExportSettings(
+            compressionEnabled: true,
+            format: .jpeg,
+            quality: 90,
+            downscaleTo1x: false,
+            clipboardKeepsPNG: false
+        )
+
+        let model = ShotModel(recentStore: recentStore, watermarkStore: wmStore, exportStore: expStore)
         model.load(demoImage, name: L("欢迎使用轻截图"), save: false)
         model.backdrop = .mint
         model.padding = 48
@@ -78,6 +87,8 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 text: "1"
             )
         ]
+        model.scheduleExportEstimate(debounceNanoseconds: 0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
 
         let ocrBlocks: [OCRBlock] = [
             OCRBlock(text: "QING STUDIO / 工作空间", boundingBox: CGRect(x: 0.05, y: 0.83, width: 0.36, height: 0.05), confidence: 0.99),
@@ -117,6 +128,8 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
         for isDark in [false, true] {
             let suffix = isDark ? "dark" : "light"
             model.backdrop = isDark ? .ink : .mint
+            model.scheduleExportEstimate(debounceNanoseconds: 0)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
 
             // 1. Menu Bar Popover
             let popoverView = MenuBarPopoverView(
@@ -291,6 +304,30 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
                 RecordingToastView(kind: .warning, text: L("正在进行截图或识别，请稍后再试"))
             }
             generated.append(render(toastsShowcase, size: CGSize(width: 280, height: 266), isDark: isDark, to: outURL.appendingPathComponent("recording-toasts-\(suffix).png")))
+
+            // 15. Settings — Output Compression Card
+            let outputSettingsCard = VStack(alignment: .leading, spacing: 10) {
+                Text(L("输出"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, 4)
+                OutputSettingsCardView(exportPrefs: expStore)
+            }
+            .padding(20)
+            .background(Theme.window)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.borderHairline, lineWidth: 0.5))
+            generated.append(render(outputSettingsCard, size: CGSize(width: 620, height: 392), isDark: isDark, to: outURL.appendingPathComponent("settings-output-\(suffix).png")))
+
+            // 16. Export Compression Popover (from Quick Editor A capsule)
+            let compressionPopover = ExportCompressionPopover(
+                model: model,
+                exportStore: expStore,
+                estimator: model.exportEstimator
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.specularRing, lineWidth: 0.5))
+            generated.append(render(compressionPopover, size: CGSize(width: 276, height: 150), isDark: isDark, to: outURL.appendingPathComponent("compression-popover-\(suffix).png")))
         }
 
         print("Rendered \(generated.count) UI snapshots (2x) to \(outURL.path):")
@@ -891,6 +928,144 @@ private final class SnapshotNoopHotkeys: HotkeyRegistering {
             RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
         }
         exit(exitCode)
+    }
+
+    /// Hidden CLI benchmark (`--export-size-report <outdir>`) measuring legacy PNG vs ImageExporter presets
+    /// on synthetic UI, textured gradient, and transparent rounded-corner images at 3024x1964 and 1600x1000.
+    static func runExportSizeReport(outputDir: String) {
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        } catch {
+            fputs("Failed to create export size report directory: \(error)\n", stderr)
+            exit(1)
+        }
+
+        let cases: [(name: String, image: NSImage)] = [
+            ("UI 浅色界面 (3024×1964)", makeBenchmarkUIImage(size: CGSize(width: 3024, height: 1964))),
+            ("UI 浅色界面 (1600×1000)", makeBenchmarkUIImage(size: CGSize(width: 1600, height: 1000))),
+            ("渐变纹理画布 (3024×1964)", makeBenchmarkGradientNoiseImage(size: CGSize(width: 3024, height: 1964))),
+            ("渐变纹理画布 (1600×1000)", makeBenchmarkGradientNoiseImage(size: CGSize(width: 1600, height: 1000))),
+            ("透明圆角窗口 (1600×1000)", makeBenchmarkTransparentWindowImage(size: CGSize(width: 1600, height: 1000)))
+        ]
+
+        let profiles: [(label: String, settings: ExportSettings)] = [
+            ("新PNG(优化)", ExportSettings(compressionEnabled: false, format: .png, quality: 100)),
+            ("JPEG 90%", ExportSettings(compressionEnabled: true, format: .jpeg, quality: 90)),
+            ("JPEG 80%", ExportSettings(compressionEnabled: true, format: .jpeg, quality: 80)),
+            ("JPEG 70%", ExportSettings(compressionEnabled: true, format: .jpeg, quality: 70)),
+            ("HEIC 90%", ExportSettings(compressionEnabled: true, format: .heic, quality: 90)),
+            ("JPEG 90%+1x", ExportSettings(compressionEnabled: true, format: .jpeg, quality: 90, downscaleTo1x: true))
+        ]
+
+        func fmtBytes(_ n: Int) -> String {
+            ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+        }
+
+        var lines: [String] = []
+        let header = "| 样张 | 旧 PNG | " + profiles.map(\.label).joined(separator: " | ") + " |"
+        let sep = "| --- | ---: | " + profiles.map { _ in "---:" }.joined(separator: " | ") + " |"
+        lines.append(header)
+        lines.append(sep)
+
+        for (caseIdx, item) in cases.enumerated() {
+            let legacyData = item.image.png ?? Data()
+            try? legacyData.write(to: outURL.appendingPathComponent("case\(caseIdx + 1)-legacy.png"))
+            var cols: [String] = [item.name, "\(fmtBytes(legacyData.count)) (\(legacyData.count))"]
+
+            for (pIdx, prof) in profiles.enumerated() {
+                if let enc = ImageExporter.encode(item.image, settings: prof.settings, purpose: .file) {
+                    let fname = "case\(caseIdx + 1)-p\(pIdx + 1).\(enc.fileExtension)"
+                    try? enc.data.write(to: outURL.appendingPathComponent(fname))
+                    let pct = legacyData.count > 0 ? Int((Double(enc.data.count) / Double(legacyData.count) * 100).rounded()) : 100
+                    let tag = enc.format.shortLabel
+                    cols.append("\(tag) \(fmtBytes(enc.data.count)) (\(pct)%)")
+                } else {
+                    cols.append("N/A")
+                }
+            }
+            lines.append("| " + cols.joined(separator: " | ") + " |")
+        }
+
+        let report = lines.joined(separator: "\n") + "\n"
+        try? report.write(to: outURL.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
+        print(report)
+    }
+
+    private static func makeBenchmarkUIImage(size: CGSize) -> NSImage {
+        let w = size.width
+        let scale = w / 1200.0
+        return Renderer.bitmap(size: size) {
+            NSColor(hex: 0xF7F8FA).setFill()
+            NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+            NSColor(hex: 0xECEEF2).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: w, height: 56 * scale)).fill()
+            for (i, c) in [NSColor(hex: 0xFF5F57), NSColor(hex: 0xFEBC2E), NSColor(hex: 0x28C840)].enumerated() {
+                c.setFill()
+                NSBezierPath(ovalIn: NSRect(x: (24 + CGFloat(i) * 23) * scale, y: 22 * scale, width: 12 * scale, height: 12 * scale)).fill()
+            }
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 38 * scale, weight: .bold),
+                .foregroundColor: NSColor(hex: 0x14161A)
+            ]
+            ("把想法，变成看得见的进展 · Capture Ideas Clearly" as NSString)
+                .draw(at: NSPoint(x: 64 * scale, y: 110 * scale), withAttributes: titleAttrs)
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 16 * scale, weight: .regular),
+                .foregroundColor: NSColor(hex: 0x4B5563)
+            ]
+            for row in 0..<8 {
+                let y = (200 + CGFloat(row) * 72) * scale
+                NSColor.white.setFill()
+                NSBezierPath(roundedRect: NSRect(x: 64 * scale, y: y, width: w - 128 * scale, height: 54 * scale), xRadius: 12 * scale, yRadius: 12 * scale).fill()
+                ("Row \(row + 1): ImageExporter sRGB 8-bit · JPEG 90% vs Lossless PNG Benchmark" as NSString)
+                    .draw(at: NSPoint(x: 88 * scale, y: y + 16 * scale), withAttributes: bodyAttrs)
+            }
+        }
+    }
+
+    private static func makeBenchmarkGradientNoiseImage(size: CGSize) -> NSImage {
+        let w = Int(size.width), h = Int(size.height)
+        return Renderer.bitmap(size: size) {
+            NSGradient(colors: [
+                NSColor(hex: 0x0D8A72),
+                NSColor(hex: 0x1E3A8A),
+                NSColor(hex: 0x7C3AED),
+                NSColor(hex: 0xF59E0B)
+            ])!.draw(in: NSRect(origin: .zero, size: size), angle: 35)
+            var seed: UInt64 = 0xCAFEBABE12345678
+            let step = max(2, w / 360)
+            for y in stride(from: 0, to: h, by: step) {
+                for x in stride(from: 0, to: w, by: step) {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let r = CGFloat((seed >> 16) & 0xFF) / 255.0
+                    let g = CGFloat((seed >> 24) & 0xFF) / 255.0
+                    let b = CGFloat((seed >> 32) & 0xFF) / 255.0
+                    NSColor(calibratedRed: r, green: g, blue: b, alpha: 0.28).setFill()
+                    NSBezierPath(rect: NSRect(x: x, y: y, width: step, height: step)).fill()
+                }
+            }
+        }
+    }
+
+    private static func makeBenchmarkTransparentWindowImage(size: CGSize) -> NSImage {
+        Renderer.bitmap(size: size) {
+            NSColor.clear.setFill()
+            NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+            let inset = NSRect(x: 24, y: 24, width: size.width - 48, height: size.height - 48)
+            let path = NSBezierPath(roundedRect: inset, xRadius: 36, yRadius: 36)
+            NSColor(hex: 0x181B22).setFill()
+            path.fill()
+            NSColor(hex: 0x34D1B2).setStroke()
+            path.lineWidth = 3
+            path.stroke()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 32, weight: .semibold),
+                .foregroundColor: NSColor(hex: 0x34D1B2)
+            ]
+            ("Transparent Rounded Window · Alpha Preserved" as NSString)
+                .draw(at: NSPoint(x: 96, y: size.height / 2 - 20), withAttributes: attrs)
+        }
     }
 }
 
