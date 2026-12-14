@@ -134,6 +134,7 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         defaults.removeObject(forKey: OCRLanguage.defaultsKey)
         defaults.removeObject(forKey: recordingDirectoryKey)
         defaults.removeObject(forKey: RecordingPreferencesStore.defaultsKey)
+        defaults.removeObject(forKey: ExportPreferencesStore.defaultsKey)
         defaults.removeObject(forKey: WatermarkStore.defaultsKey)
         defaults.removeObject(forKey: WatermarkStore.hintSeenKey)
     }
@@ -145,7 +146,8 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         language: LanguageStore,
         updates: UpdateManager,
         watermark: WatermarkStore,
-        recordingPreferences: RecordingPreferencesStore? = nil
+        recordingPreferences: RecordingPreferencesStore? = nil,
+        exportPreferences: ExportPreferencesStore? = nil
     ) -> Bool {
         appearance.selection = .system
         language.selection = .system
@@ -154,6 +156,7 @@ enum OCRLanguage: String, CaseIterable, Identifiable {
         ocrLanguage = .auto
         recordingDirectoryPath = ""
         (recordingPreferences ?? RecordingPreferencesStore.shared).resetToDefaults()
+        (exportPreferences ?? ExportPreferencesStore.shared).resetToDefaults()
         watermark.resetToDefaults()
         updates.setAutomaticChecks(true)
         return shortcuts.restoreDefaults()

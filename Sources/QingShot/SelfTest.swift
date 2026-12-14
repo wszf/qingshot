@@ -1,5 +1,7 @@
 import AppKit
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 import Vision
 
 @MainActor enum SelfTest {
@@ -749,6 +751,200 @@ import Vision
             && !RecordingOverlayBannerStyle.topBannerText(mode: "area").isEmpty
             && !RecordingOverlayBannerStyle.topBannerText(mode: "window").isEmpty,
             "RecordingOverlayBannerStyle enables top banner, red border, and always-on hints only for recording mode"
+        )
+        // Compression / ImageExporter self-tests
+        let noisyGradient = Renderer.bitmap(size: CGSize(width: 600, height: 400)) {
+            NSGradient(colors: [NSColor(hex: 0x0D8A72), NSColor(hex: 0x2F80ED), NSColor(hex: 0xF5A623)])!
+                .draw(in: NSRect(x: 0, y: 0, width: 600, height: 400), angle: 32)
+            var seed: UInt64 = 0x123456789ABCDEF
+            for y in stride(from: 0, to: 400, by: 2) {
+                for x in stride(from: 0, to: 600, by: 2) {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let v = CGFloat((seed >> 33) & 0xFF) / 255.0
+                    NSColor(calibratedWhite: v, alpha: 0.24).setFill()
+                    NSBezierPath(rect: NSRect(x: x, y: y, width: 2, height: 2)).fill()
+                }
+            }
+        }
+        let legacyPNGData = noisyGradient.png!
+        let defaultExportSettings = ExportSettings()
+        let encodedJPEG = ImageExporter.encode(noisyGradient, settings: defaultExportSettings, purpose: .file)
+        let jpegBytes = encodedJPEG.map { Array($0.data.prefix(2)) } ?? []
+        check(
+            encodedJPEG != nil
+            && encodedJPEG!.format == .jpeg
+            && jpegBytes == [0xFF, 0xD8]
+            && encodedJPEG!.pixelSize == CGSize(width: 600, height: 400)
+            && encodedJPEG!.data.count < legacyPNGData.count / 2,
+            "ImageExporter encodes opaque image as JPEG (FF D8), preserving size and reducing bytes vs legacy PNG"
+        )
+        // Transparent rounded-corner image falls back to PNG under JPEG setting and preserves corner alpha
+        let transparentCard = Renderer.bitmap(size: CGSize(width: 240, height: 180)) {
+            NSColor.clear.setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 240, height: 180)).fill()
+            NSColor(hex: 0x0D8A72).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 10, y: 10, width: 220, height: 160), xRadius: 28, yRadius: 28).fill()
+        }
+        let encodedAlphaFallback = ImageExporter.encode(transparentCard, settings: defaultExportSettings, purpose: .file)
+        let pngMagic = encodedAlphaFallback.map { Array($0.data.prefix(4)) } ?? []
+        let decodedAlphaCorner: CGFloat = {
+            guard let data = encodedAlphaFallback?.data,
+                  let rep = NSBitmapImageRep(data: data),
+                  let c = rep.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB) else { return 1.0 }
+            return c.alphaComponent
+        }()
+        check(
+            encodedAlphaFallback != nil
+            && encodedAlphaFallback!.format == .png
+            && !encodedAlphaFallback!.isOpaque
+            && pngMagic == [0x89, 0x50, 0x4E, 0x47]
+            && decodedAlphaCorner < 0.05,
+            "ImageExporter falls back to PNG for transparent image under JPEG setting and preserves corner alpha"
+        )
+        // Opaque PNG strips alpha channel (decoded CGImage alphaInfo is none/noneSkip*)
+        let pngSettings = ExportSettings(compressionEnabled: true, format: .png)
+        let encodedOpaquePNG = ImageExporter.encode(noisyGradient, settings: pngSettings, purpose: .file)
+        let opaquePNGAlphaInfo: CGImageAlphaInfo? = {
+            guard let data = encodedOpaquePNG?.data,
+                  let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+            return cg.alphaInfo
+        }()
+        let alphaStripped = opaquePNGAlphaInfo == CGImageAlphaInfo.none || opaquePNGAlphaInfo == .noneSkipFirst || opaquePNGAlphaInfo == .noneSkipLast
+        check(
+            encodedOpaquePNG != nil && encodedOpaquePNG!.format == .png && encodedOpaquePNG!.isOpaque && alphaStripped,
+            "ImageExporter strips alpha channel from fully opaque PNG output"
+        )
+        // Percentage quality tests: 10% < 90% < 100% (PNG), 100% outputs PNG magic, clamp 10...100, legacy string migration
+        let encoded100 = ImageExporter.encode(noisyGradient, settings: ExportSettings(format: .jpeg, quality: 100), purpose: .file)
+        let encoded10 = ImageExporter.encode(noisyGradient, settings: ExportSettings(format: .jpeg, quality: 10), purpose: .file)
+        let encoded100Magic = encoded100.map { Array($0.data.prefix(4)) } ?? []
+        check(
+            encoded100 != nil && encoded10 != nil && encodedJPEG != nil
+            && encoded100!.format == .png && encoded100Magic == [0x89, 0x50, 0x4E, 0x47]
+            && encodedJPEG!.data.count < encoded100!.data.count
+            && encoded10!.data.count < encodedJPEG!.data.count
+            && ExportSettings.clampQuality(2) == 10 && ExportSettings.clampQuality(150) == 100,
+            "ImageExporter supports 10-100% quality scale (10% < 90% < 100% PNG, 100% outputs PNG magic, clamps 10...100)"
+        )
+        let legacyHighJSON = #"{"compressionEnabled":true,"format":"jpeg","quality":"high","downscaleTo1x":false,"clipboardKeepsPNG":false}"#.data(using: .utf8)!
+        let legacyStdJSON = #"{"compressionEnabled":true,"format":"jpeg","quality":"standard"}"#.data(using: .utf8)!
+        let legacySmallJSON = #"{"compressionEnabled":true,"format":"jpeg","quality":"small"}"#.data(using: .utf8)!
+        check(
+            (try? JSONDecoder().decode(ExportSettings.self, from: legacyHighJSON))?.quality == 90
+            && (try? JSONDecoder().decode(ExportSettings.self, from: legacyStdJSON))?.quality == 80
+            && (try? JSONDecoder().decode(ExportSettings.self, from: legacySmallJSON))?.quality == 70,
+            "ExportSettings migrates legacy string quality tiers (high->90, standard->80, small->70)"
+        )
+        // Capsule presentation & version gate & exact size estimation parity
+        let capLossy = ExportCapsulePresenter.evaluate(settings: ExportSettings(format: .jpeg, quality: 85), isOpaque: true)
+        let cap100 = ExportCapsulePresenter.evaluate(settings: ExportSettings(format: .jpeg, quality: 100), isOpaque: true)
+        let capOff = ExportCapsulePresenter.evaluate(settings: ExportSettings(compressionEnabled: false, format: .jpeg, quality: 85), isOpaque: true)
+        let capAlpha = ExportCapsulePresenter.evaluate(settings: ExportSettings(format: .jpeg, quality: 85), isOpaque: false)
+        check(
+            capLossy.mode == .lossy(format: .jpeg, quality: 85) && !capLossy.isSliderDisabled
+            && cap100.mode == .losslessPNG && !cap100.isSliderDisabled && cap100.badgeText == L("PNG（无损）")
+            && capOff.mode == .losslessPNG && capOff.isSliderDisabled && capOff.badgeText == L("PNG（无损）")
+            && capAlpha.mode == .transparentPNG && capAlpha.isSliderDisabled && capAlpha.badgeText == L("PNG（透明）"),
+            "ExportCapsulePresenter resolves lossy, lossless 100%, compression-off, and transparent PNG states accurately"
+        )
+        var verGate = EstimationVersionGate()
+        let v1 = verGate.nextVersion()
+        let v2 = verGate.nextVersion()
+        check(!verGate.shouldAccept(v1) && verGate.shouldAccept(v2), "EstimationVersionGate accepts only the latest queued estimation version")
+        let estMetrics = ImageExporter.extractCGImage(from: noisyGradient).flatMap {
+            ImageExporter.estimateEncodedMetrics(cgImage: $0, pointSize: noisyGradient.size, settings: defaultExportSettings, purpose: .file)
+        }
+        check(estMetrics?.bytes == encodedJPEG?.data.count && estMetrics?.isOpaque == true, "Export size estimation matches actual encoded byte count identically")
+        // 1x downscale: explicit 2x NSImage (point size 400x250, pixels 800x500) -> 400x250
+        let retina2xRep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 500, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        retina2xRep.size = NSSize(width: 400, height: 250)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: retina2xRep)
+        NSColor(hex: 0x2F80ED).setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 400, height: 250)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let retina2xImage = NSImage(size: NSSize(width: 400, height: 250))
+        retina2xImage.addRepresentation(retina2xRep)
+        let downscaleSettings = ExportSettings(compressionEnabled: true, format: .jpeg, quality: 90, downscaleTo1x: true)
+        let encoded1x = ImageExporter.encode(retina2xImage, settings: downscaleSettings, purpose: .file)
+        let pixelSized1x = ImageExporter.encode(noisyGradient, settings: ExportSettings(compressionEnabled: false, downscaleTo1x: true), purpose: .file)
+        check(
+            encoded1x?.pixelSize == CGSize(width: 400, height: 250)
+            && pixelSized1x?.pixelSize == CGSize(width: 300, height: 200)
+            && pixelSized1x?.format == .png,
+            "ImageExporter downscales 2x images to 1x (both point-scaled and pixel-sized, independent of compression toggle)"
+        )
+        // Clipboard dual-write (JPEG + PNG on same item), clipboardKeepsPNG, and transparent PNG-only
+        let pb = NSPasteboard(name: NSPasteboard.Name("qingshot.export.selftest.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let dualClip = ImageExporter.writeToPasteboard(image: noisyGradient, settings: ExportSettings(), pasteboard: pb)
+        let dualItem = pb.pasteboardItems?.first
+        let dualHasJPEG = (dualItem?.data(forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier))?.prefix(2)).map(Array.init) == [0xFF, 0xD8]
+        let dualHasPNG = (dualItem?.data(forType: .png)?.prefix(4)).map(Array.init) == [0x89, 0x50, 0x4E, 0x47]
+        check(
+            dualClip != nil && pb.pasteboardItems?.count == 1 && dualHasJPEG && dualHasPNG,
+            "ImageExporter writes both public.jpeg and public.png on the same NSPasteboardItem by default"
+        )
+        let keepPNGSettings = ExportSettings(compressionEnabled: true, format: .jpeg, clipboardKeepsPNG: true)
+        _ = ImageExporter.writeToPasteboard(image: noisyGradient, settings: keepPNGSettings, pasteboard: pb)
+        let keepPNGItem = pb.pasteboardItems?.first
+        check(
+            pb.pasteboardItems?.count == 1
+            && keepPNGItem?.data(forType: .png) != nil
+            && keepPNGItem?.data(forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)) == nil,
+            "ImageExporter writes PNG-only to pasteboard when clipboardKeepsPNG is enabled"
+        )
+        _ = ImageExporter.writeToPasteboard(image: transparentCard, settings: ExportSettings(), pasteboard: pb)
+        let alphaClipItem = pb.pasteboardItems?.first
+        check(
+            pb.pasteboardItems?.count == 1
+            && alphaClipItem?.data(forType: .png) != nil
+            && alphaClipItem?.data(forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)) == nil,
+            "ImageExporter writes PNG-only to pasteboard for transparent images"
+        )
+        // Save panel spec: opaque -> jpg, transparent -> png, 100% -> png
+        let opaqueSaveSpec = ImageExporter.savePanelSpec(for: noisyGradient, settings: ExportSettings())
+        let alphaSaveSpec = ImageExporter.savePanelSpec(for: transparentCard, settings: ExportSettings())
+        let lossless100SaveSpec = ImageExporter.savePanelSpec(for: noisyGradient, settings: ExportSettings(format: .jpeg, quality: 100))
+        check(
+            opaqueSaveSpec.primaryFormat == .jpeg && opaqueSaveSpec.fileExtension == "jpg" && opaqueSaveSpec.allowedContentTypes.first == .jpeg
+            && alphaSaveSpec.primaryFormat == .png && alphaSaveSpec.fileExtension == "png" && alphaSaveSpec.allowedContentTypes.first == .png
+            && lossless100SaveSpec.primaryFormat == .png && lossless100SaveSpec.fileExtension == "png",
+            "ImageExporter savePanelSpec selects jpg for opaque, png for transparent, and png for 100%"
+        )
+        // ExportPreferencesStore defaults, persistence, and resetStoredPreferences
+        let expSuite = "qingshot.export-prefs.self-test"
+        let expDefaults = UserDefaults(suiteName: expSuite)!
+        expDefaults.removePersistentDomain(forName: expSuite)
+        defer { expDefaults.removePersistentDomain(forName: expSuite) }
+        let expStore = ExportPreferencesStore(defaults: expDefaults)
+        check(
+            expStore.settings.compressionEnabled == true
+            && expStore.settings.format == .jpeg
+            && expStore.settings.quality == 90
+            && expStore.settings.downscaleTo1x == false
+            && expStore.settings.clipboardKeepsPNG == false,
+            "ExportPreferencesStore has expected defaults (JPEG 90%, compression on, 1x off, clipboard PNG off)"
+        )
+        expStore.settings.compressionEnabled = false
+        expStore.settings.format = .heic
+        expStore.settings.quality = 65
+        expStore.settings.downscaleTo1x = true
+        expStore.settings.clipboardKeepsPNG = true
+        let reloadedExp = ExportPreferencesStore(defaults: expDefaults)
+        check(
+            reloadedExp.settings.compressionEnabled == false
+            && reloadedExp.settings.format == .heic
+            && reloadedExp.settings.quality == 65
+            && reloadedExp.settings.downscaleTo1x == true
+            && reloadedExp.settings.clipboardKeepsPNG == true,
+            "ExportPreferencesStore persists custom export settings"
+        )
+        PreferencesStore.resetStoredPreferences(in: expDefaults)
+        check(
+            ExportPreferencesStore(defaults: expDefaults).settings == .defaultValue,
+            "PreferencesStore.resetStoredPreferences restores ExportPreferencesStore defaults"
         )
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
