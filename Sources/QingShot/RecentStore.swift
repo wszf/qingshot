@@ -281,10 +281,23 @@ struct RecentItem: Identifiable, Equatable {
     }
 
     func copyToPasteboard(_ item: RecentItem) -> Bool {
-        guard let data = try? Data(contentsOf: item.imageURL), !data.isEmpty else { return false }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setData(data, forType: .png)
-        return true
+        copyToPasteboardEncoded(item) != nil
+    }
+
+    @discardableResult
+    func copyToPasteboardEncoded(
+        _ item: RecentItem,
+        settings: ExportSettings? = nil,
+        pasteboard: NSPasteboard = .general
+    ) -> EncodedImage? {
+        guard let fullImage = item.loadFullImage() else { return nil }
+        let effective = settings ?? ExportPreferencesStore.shared.settings
+        return ImageExporter.writeToPasteboard(
+            image: fullImage,
+            settings: effective,
+            purpose: .clipboard,
+            pasteboard: pasteboard
+        )
     }
 
     var totalBytes: Int {

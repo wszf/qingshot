@@ -410,7 +410,6 @@ enum CapturePurpose {
         guard inlineStarted, let model else { return }
         model.copy()
         finishInline(kept: true)
-        model.status = L("已复制图片，可粘贴到其他应用")
     }
 
     private func finishInline(kept: Bool) {

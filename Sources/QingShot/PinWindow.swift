@@ -150,9 +150,8 @@ final class BorderlessPinPanel: NSPanel {
     }
 
     private func copyImage() {
-        guard let data = image.png else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setData(data, forType: .png)
+        let settings = ExportPreferencesStore.shared.settings
+        guard ImageExporter.writeToPasteboard(image: image, settings: settings, purpose: .pin) != nil else { return }
         state.copiedToast = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
             self?.state.copiedToast = false
@@ -160,14 +159,17 @@ final class BorderlessPinPanel: NSPanel {
     }
 
     private func saveImage() {
-        guard let data = image.png else { return }
+        let settings = ExportPreferencesStore.shared.settings
+        let spec = ImageExporter.savePanelSpec(for: image, settings: settings)
         let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [.png]
-        savePanel.nameFieldStringValue = "QingShot-Pin-\(Int(Date().timeIntervalSince1970)).png"
+        savePanel.allowedContentTypes = spec.allowedContentTypes
+        savePanel.nameFieldStringValue = "QingShot-Pin-\(Int(Date().timeIntervalSince1970)).\(spec.fileExtension)"
         savePanel.level = .floating
-        if savePanel.runModal() == .OK, let url = savePanel.url {
-            try? data.write(to: url, options: .atomic)
-        }
+        guard savePanel.runModal() == .OK, let url = savePanel.url else { return }
+        let requested = ExportImageFormat.from(fileExtension: url.pathExtension)
+        let overrideFmt: ExportImageFormat? = (requested != nil && requested != spec.primaryFormat) ? requested : nil
+        guard let encoded = ImageExporter.encode(image, settings: settings, purpose: .pin, overrideFormat: overrideFmt) else { return }
+        try? encoded.data.write(to: url, options: .atomic)
     }
 
     func close() {

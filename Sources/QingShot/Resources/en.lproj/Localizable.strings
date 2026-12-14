@@ -443,3 +443,10 @@
 "开始录制 · {0} 停止" = "Recording started · {0} to stop";
 "PNG（无损）" = "PNG (Lossless)";
 "PNG（透明）" = "PNG (Alpha)";
+"导出图片…" = "Export Image…";
+"已复制图片（{0}）" = "Copied image ({0})";
+"已保存到 {0}（{1}）" = "Saved to {0} ({1})";
+"输出压缩" = "Output Compression";
+"本次输出压缩与预估大小（不改默认设置）" = "Per-capture output compression and estimated size (does not change defaults)";
+"恢复默认 ({0}%)" = "Reset ({0}%)";
+"100% = 无损 PNG · 仅本次截图生效，不改默认设置" = "100% = Lossless PNG · Applies to this capture only";

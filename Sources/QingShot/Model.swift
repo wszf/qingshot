@@ -44,6 +44,18 @@ struct OCRResultData {
     @Published var name = L("未命名截图")
     @Published var revision = 0
     @Published var watermarkEnabledForSession: Bool = true
+    @Published var exportQualityOverride: Int? = nil {
+        didSet {
+            if let q = exportQualityOverride {
+                let clamped = ExportSettings.clampQuality(q)
+                if clamped != q {
+                    exportQualityOverride = clamped
+                    return
+                }
+            }
+            scheduleExportEstimate()
+        }
+    }
     var undoStack: [EditState] = [], redoStack: [EditState] = []
     var window: NSWindow?
     var quickPanel: NSPanel?
@@ -58,10 +70,26 @@ struct OCRResultData {
     let recordingController: RecordingSessionController
     let recentStore: RecentCaptureStore
     let watermarkStore: WatermarkStore
+    let exportStore: ExportPreferencesStore
+    let exportEstimator = ExportSizeEstimator()
     private var recentSink: AnyCancellable?
     private var watermarkSink: AnyCancellable?
+    private var exportSink: AnyCancellable?
+    private var estimateTriggerSink: AnyCancellable?
     private var recordingStateSink: AnyCancellable?
     private var recordingElapsedSink: AnyCancellable?
+
+    var effectiveExportSettings: ExportSettings {
+        exportStore.settings.withQualityOverride(exportQualityOverride)
+    }
+
+    var effectiveFormatHeaderBadge: String {
+        let pres = ExportCapsulePresenter.evaluate(settings: effectiveExportSettings, isOpaque: exportEstimator.isOpaque)
+        switch pres.mode {
+        case .losslessPNG, .transparentPNG: return "PNG"
+        case .lossy(let fmt, _): return fmt.shortLabel
+        }
+    }
 
     var isWatermarkEffectivelyActive: Bool {
         watermarkEnabledForSession && !watermarkStore.isEffectivelyEmpty
@@ -71,11 +99,17 @@ struct OCRResultData {
         isWatermarkEffectivelyActive ? watermarkStore.settings : nil
     }
 
-    init(recentStore: RecentCaptureStore? = nil, watermarkStore: WatermarkStore? = nil) {
+    init(
+        recentStore: RecentCaptureStore? = nil,
+        watermarkStore: WatermarkStore? = nil,
+        exportStore: ExportPreferencesStore? = nil
+    ) {
         let store = recentStore ?? RecentCaptureStore()
         let wmStore = watermarkStore ?? WatermarkStore.shared
+        let expStore = exportStore ?? ExportPreferencesStore.shared
         self.recentStore = store
         self.watermarkStore = wmStore
+        self.exportStore = expStore
         self.recordingController = RecordingSessionController()
         self.watermarkEnabledForSession = wmStore.settings.autoApply
         self.history = store.items
@@ -85,6 +119,20 @@ struct OCRResultData {
         }
         self.watermarkSink = wmStore.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.revision += 1
+        }
+        self.exportSink = expStore.$settings.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.scheduleExportEstimate()
+        }
+        self.estimateTriggerSink = Publishers.Merge4(
+            $revision.map { _ in () },
+            $backdrop.map { _ in () },
+            $padding.map { _ in () },
+            $watermarkEnabledForSession.map { _ in () }
+        )
+        .dropFirst()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in
+            self?.scheduleExportEstimate()
         }
         self.recordingStateSink = recordingController.$state.receive(on: RunLoop.main).sink { [weak self] state in
             guard let self else { return }
@@ -97,6 +145,14 @@ struct OCRResultData {
             self.recordingDurationText = text
             self.recordingElapsedSeconds = Int(self.recordingController.elapsedSeconds)
         }
+    }
+
+    func scheduleExportEstimate(debounceNanoseconds: UInt64 = 180_000_000) {
+        exportEstimator.schedule(
+            image: output(),
+            settings: effectiveExportSettings,
+            debounceNanoseconds: debounceNanoseconds
+        )
     }
     func loadHistory() {
         recentStore.load()
@@ -114,9 +170,11 @@ struct OCRResultData {
         showWindow()
     }
     func copyRecent(_ item: RecentItem) -> Bool {
-        let ok = recentStore.copyToPasteboard(item)
-        if ok { status = L("已复制图片，可粘贴到其他应用") }
-        return ok
+        if let encoded = recentStore.copyToPasteboardEncoded(item, settings: exportStore.settings) {
+            status = L("已复制图片（{0}）", encoded.summaryLabel)
+            return true
+        }
+        return false
     }
     func clearRecent(confirm: Bool = true) {
         guard !history.isEmpty else { return }
@@ -135,9 +193,11 @@ struct OCRResultData {
     func load(_ img:NSImage, name:String, save:Bool = true) {
         image = img; marks = []; undoStack = []; redoStack = []; backdrop = .none; self.name = name
         watermarkEnabledForSession = watermarkStore.settings.autoApply
+        exportQualityOverride = nil
         revision += 1
         status = L("拖动进行标注 · ⌘Z 撤销 · ⌘C 复制 · ⌘S 保存")
         if save { remember(img, name: name) }
+        scheduleExportEstimate(debounceNanoseconds: 60_000_000)
     }
     func demo() { load(Renderer.demo(),name:L("欢迎使用轻截图"),save:false) }
     func checkpoint() { guard let image else {return}; undoStack.append(EditState(image:image,marks:marks)); if undoStack.count > 40 {undoStack.removeFirst()}; redoStack = []; revision += 1 }
@@ -157,12 +217,40 @@ struct OCRResultData {
             watermarkLogo: wm != nil ? watermarkStore.cachedLogo : nil
         )
     }
-    func copy() { guard let img = output(), let data = img.png else {return}; NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data,forType:.png); status = L("已复制图片，可粘贴到其他应用") }
+    @discardableResult
+    func copy(pasteboard: NSPasteboard = .general) -> EncodedImage? {
+        guard let img = output(),
+              let encoded = ImageExporter.writeToPasteboard(
+                image: img,
+                settings: effectiveExportSettings,
+                purpose: .clipboard,
+                pasteboard: pasteboard
+              ) else { return nil }
+        status = L("已复制图片（{0}）", encoded.summaryLabel)
+        return encoded
+    }
     func save(elevated:Bool = false) {
-        guard let img = output(),let data = img.png else {return}
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.png]; panel.nameFieldStringValue = "QingShot-\(Int(Date().timeIntervalSince1970)).png"
-        if elevated {panel.level = NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+2)}
-        if panel.runModal() == .OK, let url = panel.url { do {try data.write(to:url,options:.atomic); status = L("已保存到 {0}" ,"\(url.lastPathComponent)")} catch {alert(L("保存失败"),error.localizedDescription)} }
+        guard let img = output() else { return }
+        let settings = effectiveExportSettings
+        let spec = ImageExporter.savePanelSpec(for: img, settings: settings)
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = spec.allowedContentTypes
+        panel.nameFieldStringValue = "QingShot-\(Int(Date().timeIntervalSince1970)).\(spec.fileExtension)"
+        if elevated { panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let requestedFormat = ExportImageFormat.from(fileExtension: url.pathExtension)
+        let overrideFmt: ExportImageFormat? = (requestedFormat != nil && requestedFormat != spec.primaryFormat) ? requestedFormat : nil
+        guard let encoded = ImageExporter.encode(img, settings: settings, purpose: .file, overrideFormat: overrideFmt) else { return }
+        do {
+            try encoded.data.write(to: url, options: .atomic)
+            status = L("已保存到 {0}（{1}）", url.lastPathComponent, encoded.summaryLabel)
+        } catch {
+            alert(L("保存失败"), error.localizedDescription)
+        }
+    }
+    func makeDragProvider() -> NSItemProvider {
+        guard let img = output() else { return NSItemProvider() }
+        return ImageExporter.makeDragItemProvider(for: img, settings: effectiveExportSettings, suggestedBaseName: name)
     }
     func openImage() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.png,.jpeg,.tiff,.heic]; panel.allowsMultipleSelection = false

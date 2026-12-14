@@ -264,7 +264,7 @@ struct ContentView: View {
                 Text(model.image == nil ? L("捕捉。标记。分享。") : model.name)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text(model.image.map { "\(Int($0.pixelSize.width)) × \(Int($0.pixelSize.height)) px  ·  PNG" } ?? L("让每一次表达，都更清晰。"))
+                Text(model.image.map { "\(Int($0.pixelSize.width)) × \(Int($0.pixelSize.height)) px  ·  \(model.effectiveFormatHeaderBadge)" } ?? L("让每一次表达，都更清晰。"))
                     .font(Theme.Typography.mono(10.5, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -360,6 +360,8 @@ struct ContentView: View {
                 isPresented: $showWatermarkPopover,
                 arrowEdge: .top
             )
+            ToolbarDivider(height: 16, horizontalPadding: 2)
+            ExportCompressionCapsule(model: model, style: .inlineBar, arrowEdge: .top)
             Spacer()
             Text(L("自适应预览"))
                 .font(.system(size: 11))

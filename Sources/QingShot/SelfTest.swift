@@ -946,6 +946,27 @@ import Vision
             ExportPreferencesStore(defaults: expDefaults).settings == .defaultValue,
             "PreferencesStore.resetStoredPreferences restores ExportPreferencesStore defaults"
         )
+        // Per-capture quality override: applies to copy/drag without mutating ExportPreferencesStore, resets on load()
+        let perCapDir = FileManager.default.temporaryDirectory.appendingPathComponent("qingshot-percap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: perCapDir) }
+        let perCapExpStore = ExportPreferencesStore(defaults: expDefaults)
+        let perCapWMStore = WatermarkStore(defaults: expDefaults, baseDirectory: perCapDir.appendingPathComponent("WM", isDirectory: true))
+        let perCapModel = ShotModel(recentStore: RecentCaptureStore(baseURL: perCapDir), watermarkStore: perCapWMStore, exportStore: perCapExpStore)
+        perCapModel.load(noisyGradient, name: "Shot1", save: false)
+        let defaultCopy = perCapModel.copy(pasteboard: pb)
+        perCapModel.exportQualityOverride = 35
+        let overrideCopy = perCapModel.copy(pasteboard: pb)
+        let dragProvider = perCapModel.makeDragProvider()
+        let dragHasJPEG = dragProvider.registeredTypeIdentifiers.contains(UTType.jpeg.identifier)
+        check(
+            defaultCopy != nil && overrideCopy != nil
+            && overrideCopy!.data.count < defaultCopy!.data.count
+            && perCapExpStore.settings.quality == 90
+            && dragHasJPEG,
+            "Per-capture exportQualityOverride affects copy/drag without mutating ExportPreferencesStore"
+        )
+        perCapModel.load(noisyGradient, name: "Shot2", save: false)
+        check(perCapModel.exportQualityOverride == nil && perCapModel.effectiveExportSettings.quality == 90, "ShotModel.load resets per-capture exportQualityOverride to nil")
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)

@@ -54,7 +54,7 @@ enum CaptureKeyRouter {
 enum PostCaptureLayout {
     static let horizontalChrome: CGFloat = 40
     static let verticalChrome: CGFloat = 146
-    static let minWidth: CGFloat = 820
+    static let minWidth: CGFloat = 900
     static let minHeight: CGFloat = 300
     static let maxFraction: CGFloat = 0.7
 
@@ -224,7 +224,7 @@ final class PostCapturePanel: NSPanel {
         panel = nil
         if model.quickPanel?.isVisible == false { model.quickPanel = nil }
     }
-    func copyAndClose() { model.copy(); model.status = L("已复制图片，可粘贴到其他应用"); close() }
+    func copyAndClose() { model.copy(); close() }
     func openMain() { close(); model.showWindow() }
 }
 
@@ -391,6 +391,7 @@ struct PostCaptureEditorView: View {
             backgrounds.fixedSize()
             ToolbarDivider(height: 16, horizontalPadding: 1)
             watermarkButton
+            ExportCompressionCapsule(model: model, style: .compactPopover, arrowEdge: .top)
             Spacer(minLength: 6)
             HStack(spacing: 6) {
                 ImageDragChip(model: model)
@@ -566,8 +567,7 @@ struct ImageDragChip: View {
         .help(L("拖到其他应用"))
         .onHover { hovering = $0 }
         .onDrag {
-            guard let data = model.output()?.png else { return NSItemProvider() }
-            return NSItemProvider(item: data as NSData, typeIdentifier: UTType.png.identifier)
+            model.makeDragProvider()
         }
     }
 }
