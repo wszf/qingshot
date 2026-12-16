@@ -382,10 +382,7 @@ private final class RecordingSetupOverlayView: NSView {
     }
 
     private func drawDimensionBadge(text: String, near rect: NSRect) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold),
-            .foregroundColor: NSColor(hex: 0xF2F4F8)
-        ]
+        let attrs = OverlayTextStyle.recordingDimensionBadgeAttributes
         let size = (text as NSString).size(withAttributes: attrs)
         let pillW = size.width + 18
         let pillH = size.height + 10

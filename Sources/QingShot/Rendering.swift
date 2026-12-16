@@ -73,10 +73,11 @@ enum Renderer {
         case .highlight: m.color.withAlphaComponent(0.28).setFill(); NSBezierPath(rect:m.rect).fill()
         case .redact: NSColor(hex:0x141920).setFill(); NSBezierPath(rect:m.rect).fill()
         case .text:
-            (m.text as NSString).draw(at:a,withAttributes:[.font:NSFont.systemFont(ofSize:max(18,m.width*6),weight:.semibold),.foregroundColor:m.color])
+            let attrs = OverlayTextStyle.markTextAttributes(size: max(18, m.width * 6), color: m.color)
+            (m.text as NSString).draw(at: a, withAttributes: attrs)
         case .number:
             let r = max(16,m.width*4); NSBezierPath(ovalIn:CGRect(x:a.x-r,y:a.y-r,width:r*2,height:r*2)).fill()
-            let attrs: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:r*1.1,weight:.bold),.foregroundColor:NSColor.white]
+            let attrs = OverlayTextStyle.markNumberAttributes(size: r * 1.1)
             let size = (m.text as NSString).size(withAttributes:attrs)
             (m.text as NSString).draw(at:CGPoint(x:a.x-size.width/2,y:a.y-size.height/2),withAttributes:attrs)
         case .crop:

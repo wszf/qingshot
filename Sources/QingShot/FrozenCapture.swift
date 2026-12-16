@@ -579,7 +579,7 @@ final class FrozenOverlayWindow: NSWindow {
 }
 
 private enum SelectionChromeStyle {
-    static let accent = NSColor(hex: 0x34D1B2)
+    static let accent = OverlayTextStyle.accent
     static let outerHalo = NSColor.black.withAlphaComponent(0.45)
     static let dimIdle = NSColor(hex: 0x05080C, alpha: 0.46)
     static let dimWindow = NSColor(hex: 0x05080C, alpha: 0.54)
@@ -590,8 +590,8 @@ private enum SelectionChromeStyle {
     static let hudFill = NSColor(hex: 0x16181D, alpha: 0.88)
     static let hudBorder = NSColor.white.withAlphaComponent(0.14)
     static let hudSeparator = NSColor.white.withAlphaComponent(0.18)
-    static let hudPrimary = NSColor(hex: 0xF2F4F8)
-    static let hudSecondary = NSColor(hex: 0x9CA3AF)
+    static let hudPrimary = OverlayTextStyle.hudPrimary
+    static let hudSecondary = OverlayTextStyle.hudSecondary
     static let keycapFill = NSColor.white.withAlphaComponent(0.11)
     static let keycapBorder = NSColor.white.withAlphaComponent(0.16)
     static let handleDiameter: CGFloat = 9
@@ -663,6 +663,11 @@ final class FrozenOverlayView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        OverlayTextStyle.invalidateDynamicCaches()
+        needsDisplay = true
+    }
 
     func containsGlobalPoint(_ point: NSPoint) -> Bool {
         frozen.frame.contains(point)
@@ -847,7 +852,6 @@ final class FrozenOverlayView: NSView {
 
     static func drawRecordingTopBanner(in bounds: NSRect, mode: String, isDark: Bool) {
         let text = RecordingOverlayBannerStyle.topBannerText(mode: mode)
-        let textColor = isDark ? NSColor(hex: 0xF2F4F8) : NSColor(hex: 0x14161A)
         let fillColor = isDark
             ? NSColor(hex: 0x222429, alpha: 0.88)
             : NSColor(hex: 0xFCFCFD, alpha: 0.90)
@@ -855,11 +859,11 @@ final class FrozenOverlayView: NSView {
             ? NSColor(hex: 0xE5484D, alpha: 0.55)
             : NSColor(hex: 0xE5484D, alpha: 0.45)
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: textColor
-        ]
-        let textSize = (text as NSString).size(withAttributes: attrs)
+        let label = OverlayTextStyle.measuredStaticLabel(
+            style: isDark ? .recordingBannerDark : .recordingBannerLight,
+            text: text
+        )
+        let textSize = label.size
         let dotDiameter: CGFloat = 10
         let haloDiameter: CGFloat = 18
         let padLeft: CGFloat = 14
@@ -912,10 +916,7 @@ final class FrozenOverlayView: NSView {
         let textX = pillRect.minX + padLeft + haloDiameter + gap
         let textY = pillRect.midY - textSize.height / 2
         let maxTextW = max(20, pillRect.maxX - textX - padRight + 4)
-        (text as NSString).draw(
-            in: NSRect(x: textX, y: textY, width: maxTextW, height: textSize.height + 2),
-            withAttributes: attrs
-        )
+        label.attributedString.draw(in: NSRect(x: textX, y: textY, width: maxTextW, height: textSize.height + 2))
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -1180,7 +1181,7 @@ final class FrozenOverlayView: NSView {
 
     // MARK: - Frosted HUD Badges, Loupe & Hint Pill
 
-    private func drawBadge(
+    func drawBadge(
         leading: String,
         trailing: String? = nil,
         near rect: NSRect,
@@ -1189,20 +1190,8 @@ final class FrozenOverlayView: NSView {
         showWindowIcon: Bool = false
     ) {
         guard !leading.isEmpty else { return }
-        let leadingFont = accentLeading
-            ? NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
-            : NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let trailingFont = accentLeading
-            ? NSFont.systemFont(ofSize: 11, weight: .regular)
-            : NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
-        let leadingAttrs: [NSAttributedString.Key: Any] = [
-            .font: leadingFont,
-            .foregroundColor: accentLeading ? SelectionChromeStyle.accent : SelectionChromeStyle.hudPrimary
-        ]
-        let trailingAttrs: [NSAttributedString.Key: Any] = [
-            .font: trailingFont,
-            .foregroundColor: accentLeading ? SelectionChromeStyle.hudSecondary : SelectionChromeStyle.accent
-        ]
+        let leadingAttrs = OverlayTextStyle.badgeLeadingAttributes(accentLeading: accentLeading)
+        let trailingAttrs = OverlayTextStyle.badgeTrailingAttributes(accentLeading: accentLeading)
 
         let iconW: CGFloat = showWindowIcon ? 18 : 0
         let lSize = (leading as NSString).size(withAttributes: leadingAttrs)
@@ -1303,7 +1292,7 @@ final class FrozenOverlayView: NSView {
         return (px, py, color, hex)
     }
 
-    private func drawLoupe(at cursor: NSPoint) {
+    func drawLoupe(at cursor: NSPoint) {
         guard let sample = samplePixel(at: cursor) else { return }
         let frame = loupeRect(for: cursor)
         lastLoupeFrame = frame
@@ -1381,12 +1370,11 @@ final class FrozenOverlayView: NSView {
         NSBezierPath(rect: NSRect(x: frame.minX, y: previewRect.maxY, width: frame.width, height: 0.5)).fill()
 
         // Footer coordinates & hex
-        let coordAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
-            .foregroundColor: SelectionChromeStyle.hudPrimary
-        ]
         let coordText = "X:\(sample.px) Y:\(sample.py)"
-        (coordText as NSString).draw(at: NSPoint(x: frame.minX + 10, y: previewRect.maxY + 6), withAttributes: coordAttrs)
+        (coordText as NSString).draw(
+            at: NSPoint(x: frame.minX + 10, y: previewRect.maxY + 6),
+            withAttributes: OverlayTextStyle.loupeCoordAttributes
+        )
 
         let swatchRect = NSRect(x: frame.minX + 10, y: previewRect.maxY + 23, width: 9, height: 9)
         sample.color.setFill()
@@ -1397,36 +1385,27 @@ final class FrozenOverlayView: NSView {
         swBorder.stroke()
 
         let hexText = copiedHexNotice != nil ? L("已复制") + " \(sample.hex)" : sample.hex
-        let hexAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: SelectionChromeStyle.accent
-        ]
-        (hexText as NSString).draw(at: NSPoint(x: frame.minX + 24, y: previewRect.maxY + 20.5), withAttributes: hexAttrs)
+        (hexText as NSString).draw(
+            at: NSPoint(x: frame.minX + 24, y: previewRect.maxY + 20.5),
+            withAttributes: OverlayTextStyle.loupeHexAttributes
+        )
 
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private func drawBottomHint(items: [(key: String, label: String)]) {
-        let keyAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold),
-            .foregroundColor: SelectionChromeStyle.hudPrimary
-        ]
-        let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: SelectionChromeStyle.hudSecondary
-        ]
-
-        var itemWidths: [(keyW: CGFloat, labelW: CGFloat, keyH: CGFloat, labelH: CGFloat)] = []
+    func drawBottomHint(items: [(key: String, label: String)]) {
+        var measuredItems: [(key: MeasuredAttributedText, label: MeasuredAttributedText)] = []
+        measuredItems.reserveCapacity(items.count)
         var totalContentW: CGFloat = 0
         let keyPadX: CGFloat = 6
         let keyGap: CGFloat = 6
         let itemGap: CGFloat = 14
 
         for (idx, item) in items.enumerated() {
-            let ks = (item.key as NSString).size(withAttributes: keyAttrs)
-            let ls = (item.label as NSString).size(withAttributes: labelAttrs)
-            itemWidths.append((ks.width, ls.width, ks.height, ls.height))
-            totalContentW += (ks.width + keyPadX * 2) + keyGap + ls.width
+            let k = OverlayTextStyle.measuredStaticLabel(style: .hintKey, text: item.key)
+            let l = OverlayTextStyle.measuredStaticLabel(style: .hintLabel, text: item.label)
+            measuredItems.append((k, l))
+            totalContentW += (k.size.width + keyPadX * 2) + keyGap + l.size.width
             if idx < items.count - 1 { totalContentW += itemGap }
         }
 
@@ -1442,9 +1421,8 @@ final class FrozenOverlayView: NSView {
         drawFrostedPill(in: pillRect, cornerRadius: pillH / 2)
 
         var x = pillRect.minX + pillPadX
-        for (idx, item) in items.enumerated() {
-            let m = itemWidths[idx]
-            let chipW = m.keyW + keyPadX * 2
+        for m in measuredItems {
+            let chipW = m.key.size.width + keyPadX * 2
             let chipH: CGFloat = 20
             let chipRect = NSRect(x: x, y: pillRect.midY - chipH / 2, width: chipW, height: chipH)
             SelectionChromeStyle.keycapFill.setFill()
@@ -1454,10 +1432,10 @@ final class FrozenOverlayView: NSView {
             chipPath.lineWidth = 0.5
             chipPath.stroke()
 
-            (item.key as NSString).draw(at: NSPoint(x: chipRect.minX + keyPadX, y: chipRect.midY - m.keyH / 2), withAttributes: keyAttrs)
+            m.key.attributedString.draw(at: NSPoint(x: chipRect.minX + keyPadX, y: chipRect.midY - m.key.size.height / 2))
             x += chipW + keyGap
-            (item.label as NSString).draw(at: NSPoint(x: x, y: pillRect.midY - m.labelH / 2), withAttributes: labelAttrs)
-            x += m.labelW + itemGap
+            m.label.attributedString.draw(at: NSPoint(x: x, y: pillRect.midY - m.label.size.height / 2))
+            x += m.label.size.width + itemGap
         }
     }
 

@@ -148,10 +148,10 @@ import Sparkle
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: L("正在录屏，点击菜单停止"))
             button.imagePosition = .imageLeading
             button.contentTintColor = tint
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: tint
-            ]
+            let attrs = OverlayTextStyle.statusBarTimerAttributes(
+                isPaused: isPaused,
+                appearance: button.effectiveAppearance
+            )
             button.attributedTitle = NSAttributedString(string: " " + model.recordingDurationText, attributes: attrs)
         } else {
             statusItem.length = NSStatusItem.squareLength

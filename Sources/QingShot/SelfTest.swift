@@ -967,12 +967,262 @@ import Vision
         )
         perCapModel.load(noisyGradient, name: "Shot2", save: false)
         check(perCapModel.exportQualityOverride == nil && perCapModel.effectiveExportSettings.quality == 90, "ShotModel.load resets per-capture exportQualityOverride to nil")
+        runOverlayTextStabilitySelfTest(check: check)
         let request = VNRecognizeTextRequest();request.recognitionLevel = .accurate;request.recognitionLanguages = ["en-US","zh-Hans"]
         do {try VNImageRequestHandler(cgImage:demo.cgImage(forProposedRect:nil,context:nil,hints:nil)!,options:[:]).perform([request]);let text = (request.results ?? []).compactMap {$0.topCandidates(1).first?.string}.joined(separator:" ");check(text.contains("Capture") || text.contains("QING"),"Rendered image orientation and local OCR")} catch {check(false,"OCR: \(error)")}
         let dir = URL(fileURLWithPath:ProcessInfo.processInfo.environment["QINGSHOT_TEST_OUTPUT"] ?? NSTemporaryDirectory()).appendingPathComponent("qingshot-validation",isDirectory:true)
         try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         try? demo.png?.write(to:dir.appendingPathComponent("demo.png"));try? backdrop.png?.write(to:dir.appendingPathComponent("backdrop.png"));try? rendered.png?.write(to:dir.appendingPathComponent("redacted.png"))
         print("Artifacts: \(dir.path)");exit(failures == 0 ? 0 : 1)
+    }
+
+    private static func runOverlayTextStabilitySelfTest(check: (Bool, String) -> Void) {
+        // 1. Validate cached font metrics and names
+        let expectedFonts: [(NSFont, CGFloat)] = [
+            (OverlayTextStyle.loupeCoordFont, 10),
+            (OverlayTextStyle.loupeHexFont, 10),
+            (OverlayTextStyle.hintKeyFont, 10.5),
+            (OverlayTextStyle.hintLabelFont, 11),
+            (OverlayTextStyle.badgeMonoFont, 11.5),
+            (OverlayTextStyle.badgeTitleFont, 11.5),
+            (OverlayTextStyle.badgeSubtitleFont, 11),
+            (OverlayTextStyle.recordingBannerFont, 13),
+            (OverlayTextStyle.statusBarTimerFont, 12)
+        ]
+        let allFontsValid = expectedFonts.allSatisfy { font, expectedSize in
+            abs(font.pointSize - expectedSize) < 0.01 && !font.fontName.isEmpty
+        }
+        check(allFontsValid, "OverlayTextStyle cached fonts have expected pointSize and non-empty fontName")
+
+        // 2. Validate all cached colors and attribute dictionaries use concrete sRGB NSColors
+        let aquaAppearance = NSAppearance(named: .aqua)!
+        let darkAppearance = NSAppearance(named: .darkAqua)!
+        let allAttributeDicts: [[NSAttributedString.Key: Any]] = [
+            OverlayTextStyle.loupeCoordAttributes,
+            OverlayTextStyle.loupeHexAttributes,
+            OverlayTextStyle.badgeLeadingPrimaryAttributes,
+            OverlayTextStyle.badgeLeadingAccentAttributes,
+            OverlayTextStyle.badgeTrailingAccentAttributes,
+            OverlayTextStyle.badgeTrailingSecondaryAttributes,
+            OverlayTextStyle.hintKeyAttributes,
+            OverlayTextStyle.hintLabelAttributes,
+            OverlayTextStyle.recordingBannerDarkAttributes,
+            OverlayTextStyle.recordingBannerLightAttributes,
+            OverlayTextStyle.recordingDimensionBadgeAttributes,
+            OverlayTextStyle.statusBarTimerAttributes(isPaused: false, appearance: aquaAppearance),
+            OverlayTextStyle.statusBarTimerAttributes(isPaused: true, appearance: darkAppearance),
+            OverlayTextStyle.markNumberAttributes(size: 18),
+            OverlayTextStyle.markTextAttributes(size: 20, color: .systemRed)
+        ]
+        let allColorsSRGB = allAttributeDicts.allSatisfy { attrs in
+            guard let font = attrs[.font] as? NSFont,
+                  font.pointSize > 0,
+                  !font.fontName.isEmpty,
+                  let color = attrs[.foregroundColor] as? NSColor else {
+                return false
+            }
+            return color.type == .componentBased && color.colorSpace == .sRGB
+        }
+        check(allColorsSRGB, "OverlayTextStyle attribute dictionaries hold valid fonts and concrete sRGB colors")
+
+        // 3. Validate static label cache hit and invalidation
+        let beforeInv = OverlayTextStyle.measuredStaticLabel(style: .recordingBannerDark, text: RecordingOverlayBannerStyle.topBannerText(mode: "area"))
+        OverlayTextStyle.invalidateDynamicCaches()
+        let afterInv = OverlayTextStyle.measuredStaticLabel(style: .recordingBannerDark, text: RecordingOverlayBannerStyle.topBannerText(mode: "area"))
+        check(beforeInv.size.width > 10 && abs(beforeInv.size.width - afterInv.size.width) < 0.5, "OverlayTextStyle static label cache rebuilds consistently after invalidation")
+
+        // Helper: render into a fresh offscreen NSBitmapImageRep + NSGraphicsContext and verify non-transparent pixels
+        func hasNonTransparentPixels(_ rep: NSBitmapImageRep) -> Bool {
+            guard let data = rep.bitmapData else { return false }
+            let w = rep.pixelsWide
+            let h = rep.pixelsHigh
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            for y in stride(from: 0, to: h, by: 2) {
+                let row = data + y * bpr
+                for x in stride(from: 0, to: w, by: 2) {
+                    if row[x * spp + (spp - 1)] > 0 {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        func makeOffscreenRep(width: Int, height: Int) -> NSBitmapImageRep {
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: width,
+                pixelsHigh: height,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )!
+            rep.size = NSSize(width: width, height: height)
+            return rep
+        }
+
+        func withFlippedOffscreenContext(rep: NSBitmapImageRep, appearance: NSAppearance, _ body: () -> Void) {
+            NSGraphicsContext.saveGraphicsState()
+            let baseCtx = NSGraphicsContext(bitmapImageRep: rep)!
+            let cg = baseCtx.cgContext
+            cg.translateBy(x: 0, y: CGFloat(rep.pixelsHigh))
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            appearance.performAsCurrentDrawingAppearance {
+                body()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        // 4. Stress test >= 2000 draws per text category across aqua and darkAqua
+        let iterationsPerAppearance = 1000 // 1000 aqua + 1000 darkAqua = 2000 total per category
+        let appearances: [(NSAppearance, Bool)] = [(aquaAppearance, false), (darkAppearance, true)]
+        var loupeNonEmpty = true
+        var badgeNormalNonEmpty = true
+        var badgeAccentNonEmpty = true
+        var hintNonEmpty = true
+        var bannerNonEmpty = true
+        var recDimNonEmpty = true
+
+        for (appearance, isDark) in appearances {
+            // 4a. Loupe coord & hex text
+            let loupeRep = makeOffscreenRep(width: 220, height: 64)
+            withFlippedOffscreenContext(rep: loupeRep, appearance: appearance) {
+                for i in 0..<iterationsPerAppearance {
+                    let coord = "X:\(120 + (i % 500)) Y:\(240 + (i % 300))"
+                    let hex = String(format: "#%02X%02X%02X", (i * 3) & 0xFF, (i * 7) & 0xFF, (i * 11) & 0xFF)
+                    (coord as NSString).draw(at: NSPoint(x: 8, y: 6), withAttributes: OverlayTextStyle.loupeCoordAttributes)
+                    (hex as NSString).draw(at: NSPoint(x: 8, y: 26), withAttributes: OverlayTextStyle.loupeHexAttributes)
+                }
+            }
+            loupeNonEmpty = loupeNonEmpty && hasNonTransparentPixels(loupeRep)
+
+            // 4b. Badge leading/trailing (accentLeading: false)
+            let badgeNormalRep = makeOffscreenRep(width: 320, height: 48)
+            withFlippedOffscreenContext(rep: badgeNormalRep, appearance: appearance) {
+                let lAttrs = OverlayTextStyle.badgeLeadingAttributes(accentLeading: false)
+                let tAttrs = OverlayTextStyle.badgeTrailingAttributes(accentLeading: false)
+                for i in 0..<iterationsPerAppearance {
+                    let leading = "Safari — Window \(i % 12)"
+                    let trailing = "\(800 + (i % 200)) × \(600 + (i % 150)) px"
+                    _ = (leading as NSString).size(withAttributes: lAttrs)
+                    (leading as NSString).draw(at: NSPoint(x: 8, y: 10), withAttributes: lAttrs)
+                    (trailing as NSString).draw(at: NSPoint(x: 160, y: 10), withAttributes: tAttrs)
+                }
+            }
+            badgeNormalNonEmpty = badgeNormalNonEmpty && hasNonTransparentPixels(badgeNormalRep)
+
+            // 4c. Badge leading/trailing (accentLeading: true)
+            let badgeAccentRep = makeOffscreenRep(width: 320, height: 48)
+            withFlippedOffscreenContext(rep: badgeAccentRep, appearance: appearance) {
+                let lAttrs = OverlayTextStyle.badgeLeadingAttributes(accentLeading: true)
+                let tAttrs = OverlayTextStyle.badgeTrailingAttributes(accentLeading: true)
+                for i in 0..<iterationsPerAppearance {
+                    let leading = "\(1024 + (i % 400)) × \(768 + (i % 200)) px"
+                    let trailing = "2× Retina"
+                    _ = (leading as NSString).size(withAttributes: lAttrs)
+                    (leading as NSString).draw(at: NSPoint(x: 8, y: 10), withAttributes: lAttrs)
+                    (trailing as NSString).draw(at: NSPoint(x: 180, y: 10), withAttributes: tAttrs)
+                }
+            }
+            badgeAccentNonEmpty = badgeAccentNonEmpty && hasNonTransparentPixels(badgeAccentRep)
+
+            // 4d. Bottom hint static cached labels
+            let hintRep = makeOffscreenRep(width: 420, height: 48)
+            withFlippedOffscreenContext(rep: hintRep, appearance: appearance) {
+                let items = [
+                    (L("拖动"), L("自由框选")),
+                    ("C", L("复制色值")),
+                    ("Esc", L("取消"))
+                ]
+                for i in 0..<iterationsPerAppearance {
+                    let item = items[i % items.count]
+                    let k = OverlayTextStyle.measuredStaticLabel(style: .hintKey, text: item.0)
+                    let l = OverlayTextStyle.measuredStaticLabel(style: .hintLabel, text: item.1)
+                    k.attributedString.draw(at: NSPoint(x: 10, y: 12))
+                    l.attributedString.draw(at: NSPoint(x: 20 + k.size.width, y: 12))
+                }
+            }
+            hintNonEmpty = hintNonEmpty && hasNonTransparentPixels(hintRep)
+
+            // 4e. Recording top banner static cached label
+            let bannerRep = makeOffscreenRep(width: 520, height: 56)
+            withFlippedOffscreenContext(rep: bannerRep, appearance: appearance) {
+                let bannerText = RecordingOverlayBannerStyle.topBannerText(mode: "area")
+                let style: OverlayStaticLabelStyle = isDark ? .recordingBannerDark : .recordingBannerLight
+                for _ in 0..<iterationsPerAppearance {
+                    let label = OverlayTextStyle.measuredStaticLabel(style: style, text: bannerText)
+                    label.attributedString.draw(in: NSRect(x: 12, y: 12, width: 496, height: label.size.height + 2))
+                }
+            }
+            bannerNonEmpty = bannerNonEmpty && hasNonTransparentPixels(bannerRep)
+
+            // 4f. RecordingBorderWindow dimension badge cached attributes
+            let recDimRep = makeOffscreenRep(width: 280, height: 48)
+            withFlippedOffscreenContext(rep: recDimRep, appearance: appearance) {
+                let attrs = OverlayTextStyle.recordingDimensionBadgeAttributes
+                for i in 0..<iterationsPerAppearance {
+                    let text = "\(L("区域"))  ·  \(1280 + (i % 100)) × 720"
+                    (text as NSString).draw(at: NSPoint(x: 10, y: 10), withAttributes: attrs)
+                }
+            }
+            recDimNonEmpty = recDimNonEmpty && hasNonTransparentPixels(recDimRep)
+        }
+
+        check(loupeNonEmpty, "Overlay text stress test: >= 2000 loupe coord/hex draws across aqua & darkAqua")
+        check(badgeNormalNonEmpty && badgeAccentNonEmpty, "Overlay text stress test: >= 2000 badge (normal & accentLeading) draws across aqua & darkAqua")
+        check(hintNonEmpty, "Overlay text stress test: >= 2000 bottom hint draws across aqua & darkAqua")
+        check(bannerNonEmpty && recDimNonEmpty, "Overlay text stress test: >= 2000 recording banner & dimension badge draws across aqua & darkAqua")
+
+        // 5. Real FrozenOverlayView offscreen draw test (full draw + drawLoupe + drawBadge + drawBottomHint + drawRecordingTopBanner)
+        let viewW = 640, viewH = 400
+        let synthImage = Renderer.bitmap(size: CGSize(width: viewW * 2, height: viewH * 2)) {
+            NSColor(hex: 0x243040).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: viewW * 2, height: viewH * 2)).fill()
+            NSColor(hex: 0x34D1B2).setFill()
+            NSBezierPath(rect: NSRect(x: 200, y: 160, width: 400, height: 240)).fill()
+        }
+        if let cg = synthImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let frozen = FrozenFrame(
+                displayID: CGMainDisplayID(),
+                frame: NSRect(x: 0, y: 0, width: viewW, height: viewH),
+                image: synthImage,
+                cgImage: cg
+            )
+            let overlay = FrozenOverlayView(
+                frame: frozen,
+                windows: [],
+                mainDisplayHeight: CGFloat(viewH),
+                mode: "area",
+                purpose: .recording,
+                inlineMode: false,
+                autoDetectWindows: false
+            )
+            overlay.updateHover(globalAppKitPoint: NSPoint(x: 240, y: 200))
+
+            var overlayDrawsNonEmpty = true
+            for (appearance, isDark) in appearances {
+                let rep = makeOffscreenRep(width: viewW, height: viewH)
+                withFlippedOffscreenContext(rep: rep, appearance: appearance) {
+                    overlay.appearance = appearance
+                    overlay.draw(overlay.bounds)
+                    overlay.drawLoupe(at: NSPoint(x: 240, y: 200))
+                    overlay.drawBadge(leading: "Safari — Demo", trailing: "1200 × 800 px", near: NSRect(x: 80, y: 120, width: 220, height: 140), above: true, accentLeading: false, showWindowIcon: true)
+                    overlay.drawBadge(leading: "1200 × 800 px", trailing: "2× Retina", near: NSRect(x: 80, y: 220, width: 220, height: 140), above: true, accentLeading: true)
+                    overlay.drawBottomHint(items: [(L("拖动"), L("选择录制区域")), ("Esc", L("取消"))])
+                    FrozenOverlayView.drawRecordingTopBanner(in: overlay.bounds, mode: "area", isDark: isDark)
+                }
+                overlayDrawsNonEmpty = overlayDrawsNonEmpty && hasNonTransparentPixels(rep)
+            }
+            check(overlayDrawsNonEmpty, "Real FrozenOverlayView draws full overlay, loupe, badges, hint, and banner cleanly in aqua & darkAqua")
+        } else {
+            check(false, "Failed to create synthetic CGImage for FrozenOverlayView draw test")
+        }
     }
 
     private static func writeSyntheticMP4(
